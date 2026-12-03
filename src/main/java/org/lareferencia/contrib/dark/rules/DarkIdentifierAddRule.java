@@ -22,9 +22,15 @@ import org.springframework.stereotype.Component;
 @ValidatorRuleMeta(
         category = "enrichment",
         documentation = {
-            @ValidatorRuleMeta.Documentation(language = "es", example = "Usá esta regla en una red con dARK para incorporar el ARK publicado en dc.identifier.dark."),
-            @ValidatorRuleMeta.Documentation(language = "en", example = "Use this in a network with dARK to add the published ARK to dc.identifier.dark."),
-            @ValidatorRuleMeta.Documentation(language = "pt", example = "Use esta regra numa rede com dARK para adicionar o ARK publicado a dc.identifier.dark.")
+            @ValidatorRuleMeta.Documentation(language = "es",
+                    usage = "Usá esta regla en una red con NAAN configurado y seguimiento local de dARK. Busca el identificador OAI-PMH del registro en ese contexto y añade el ARK cuando figura como publicado. Si ese ARK ya está presente, la regla evita añadirlo de nuevo.",
+                    example = "Si el seguimiento local indica ark:/12345/abc como PUBLISHED, el registro recibe ese valor en dc.identifier.dark. Con una asignación todavía pendiente, el XML se conserva sin cambios."),
+            @ValidatorRuleMeta.Documentation(language = "en",
+                    usage = "Use this rule on a network with a configured NAAN and local dARK tracking. It looks up the record’s OAI-PMH identifier in that context and adds the ARK once its state is published. An identical ARK already present is not appended again.",
+                    example = "If tracking lists ark:/12345/abc as PUBLISHED, the record receives that value in dc.identifier.dark. With a pending assignment the XML stays as it was."),
+            @ValidatorRuleMeta.Documentation(language = "pt",
+                    usage = "Use esta regra numa rede com um NAAN configurado e com registos locais de atribuição de ARK pelo dARK. A regra procura o identificador OAI-PMH do registo nesse contexto e acrescenta o ARK quando está publicado. Um ARK idêntico já presente não é acrescentado novamente.",
+                    example = "Se o registo local indicar ark:/12345/abc como PUBLISHED, o registo recebe esse valor em dc.identifier.dark. Se a atribuição estiver pendente, o XML mantém-se.")
         },
         name = "Agregar identificador ARK publicado",
         help = "Agrega dc.identifier.dark con el ARK publicado cuando el tracking local ya está en estado PUBLISHED.")
