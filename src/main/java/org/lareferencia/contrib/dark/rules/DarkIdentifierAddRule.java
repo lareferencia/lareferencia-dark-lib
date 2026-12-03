@@ -20,6 +20,12 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ValidatorRuleMeta(
+        category = "enrichment",
+        documentation = {
+            @ValidatorRuleMeta.Documentation(language = "es", example = "Usá esta regla en una red con dARK para incorporar el ARK publicado en dc.identifier.dark."),
+            @ValidatorRuleMeta.Documentation(language = "en", example = "Use this in a network with dARK to add the published ARK to dc.identifier.dark."),
+            @ValidatorRuleMeta.Documentation(language = "pt", example = "Use esta regra numa rede com dARK para adicionar o ARK publicado a dc.identifier.dark.")
+        },
         name = "Agregar identificador ARK publicado",
         help = "Agrega dc.identifier.dark con el ARK publicado cuando el tracking local ya está en estado PUBLISHED.")
 public class DarkIdentifierAddRule extends AbstractTransformerRule {
