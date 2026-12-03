@@ -171,13 +171,14 @@ public class DarkMinterClient {
                 ARKResponse.class);
     }
 
+    /** Request only lifecycle state. Older Minters return the full v1 status. */
     public ArkStatusBatchResponse getArkStatuses(List<String> arks) {
         if (arks == null || arks.isEmpty() || arks.size() > 100) {
             throw new IllegalArgumentException("dARK status batch requires between 1 and 100 ARKs");
         }
         ArkStatusBatchRequest request = ArkStatusBatchRequest.fromArks(arks);
         return sendJsonRequest(
-                HttpRequest.newBuilder(buildUri("/api/v1/arks/status/batch"))
+                HttpRequest.newBuilder(buildUri("/api/v1/arks/status/batch?view=state"))
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(writeJson(request))),
                 ArkStatusBatchResponse.class);

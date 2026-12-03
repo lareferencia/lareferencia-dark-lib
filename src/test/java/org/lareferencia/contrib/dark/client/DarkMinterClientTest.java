@@ -196,8 +196,8 @@ class DarkMinterClientTest {
     }
 
     @Test
-    @DisplayName("Status batch posts canonical ARKs to the v1 endpoint")
-    void statusBatchUsesV1EndpointAndCanonicalArk() throws Exception {
+    @DisplayName("Status batch posts canonical ARKs and requests only lifecycle state")
+    void statusBatchRequestsStateAndCanonicalArk() throws Exception {
         HttpClient httpClient = mock(HttpClient.class);
         HttpResponse<String> response = mockResponse(200, """
                 {"version":"v1","results":[{"ark":"ark:12345/abc","status":{"ark":"ark:12345/abc","state":"P"}}]}
@@ -209,7 +209,7 @@ class DarkMinterClientTest {
 
         ArgumentCaptor<HttpRequest> request = ArgumentCaptor.forClass(HttpRequest.class);
         verify(httpClient).send(request.capture(), any(HttpResponse.BodyHandler.class));
-        assertEquals(URI.create("http://localhost:8001/api/v1/arks/status/batch"), request.getValue().uri());
+        assertEquals(URI.create("http://localhost:8001/api/v1/arks/status/batch?view=state"), request.getValue().uri());
         assertEquals("POST", request.getValue().method());
         assertEquals("ark:12345/abc", batch.getResults().get(0).getArk());
         assertEquals(DarkRemoteState.PUBLISHED, batch.getResults().get(0).getStatus().getState());
