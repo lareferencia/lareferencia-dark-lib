@@ -3,6 +3,8 @@ package org.lareferencia.contrib.dark.client;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lareferencia.contrib.dark.services.DarkProperties;
 import org.mockito.ArgumentCaptor;
 import org.lareferencia.contrib.dark.services.DarkAttemptTracking;
@@ -113,8 +115,9 @@ class DarkMinterClientTest {
         verify(credentials, times(1)).headers(any(), any(), any(), any());
     }
 
-    @Test
-    void persistentAuthorityFailurePausesOnlyThatAuthoritysReservations() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTHORITY_STATUS_UNAVAILABLE", "AUTHORIZATION_CHECK_UNAVAILABLE"})
+    void persistentAuthorityFailurePausesOnlyThatAuthoritysReservations(String code) throws Exception {
         var config = properties();
         config.getMinter().getAuthentication().setMode("dark2");
         config.getMinter().getAuthentication().setRegistrationStatus("enabled");
@@ -122,7 +125,7 @@ class DarkMinterClientTest {
         var credentials = mock(org.lareferencia.contrib.dark.services.DarkCredentialService.class);
         when(credentials.headers(any(), any(), any(), any())).thenReturn(Map.of());
         var http = mock(HttpClient.class);
-        var refused = mockResponse(503, "{}", Map.of("X-DARK-Error-Code", List.of("AUTHORITY_STATUS_UNAVAILABLE"),
+        var refused = mockResponse(503, "{}", Map.of("X-DARK-Error-Code", List.of(code),
                 "X-DARK-Retryable", List.of("true")));
         var success = mockResponse(200, "{\"results\":[]}");
         when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(refused, refused, success);
@@ -147,6 +150,36 @@ class DarkMinterClientTest {
         var error = assertThrows(DarkMinterClientException.class,
                 () -> client.reserveBatch("a", batch("id")));
         assertEquals(DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, error.getErrorCode());
+        verify(http).send(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTHORITY_STATUS_UNAVAILABLE", "AUTHORIZATION_CHECK_UNAVAILABLE"})
+    void aCodeWithoutTheRetryableHeaderDoesNotPermitResending(String code) throws Exception {
+        var http = mock(HttpClient.class);
+        var response = mockResponse(503, "{}", Map.of("X-DARK-Error-Code", List.of(code)));
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
+
+        var error = assertThrows(DarkMinterClientException.class,
+                () -> client.reserveBatch("a", batch("id")));
+        assertEquals(DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, error.getErrorCode());
+        verify(http).send(any(), any());
+    }
+
+    @Test
+    void explicitlyNonRetryableAuthorityFailureStopsWithoutResending() throws Exception {
+        var http = mock(HttpClient.class);
+        var response = mockResponse(503, "{}", Map.of(
+                "X-DARK-Error-Code", List.of("AUTHORITY_STATUS_UNAVAILABLE"),
+                "X-DARK-Retryable", List.of("false")));
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
+
+        var error = assertThrows(DarkMinterClientException.class,
+                () -> client.reserveBatch("a", batch("id")));
+        assertEquals("AUTHORITY_STATUS_UNAVAILABLE", error.getErrorCode());
+        assertFalse(error.isRetryable());
         verify(http).send(any(), any());
     }
 

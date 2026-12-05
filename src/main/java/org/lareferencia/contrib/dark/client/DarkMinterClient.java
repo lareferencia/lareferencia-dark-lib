@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.List;
+import java.util.Set;
 
 /**
  * HTTP client for the new dARK minter API.
@@ -32,6 +33,15 @@ public class DarkMinterClient {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(90);
     private static final String DARK_ERROR_CODE_HEADER = "X-DARK-Error-Code";
     private static final String DARK_RETRYABLE_HEADER = "X-DARK-Retryable";
+    private static final Set<String> PRE_RESERVATION_CODES = Set.of(
+            ReservationDeferred.AUTHORITY_STATUS_UNAVAILABLE, "AUTHORIZATION_CHECK_UNAVAILABLE");
+
+    /** A reservation refusal with both dARK headers explicitly confirmed. */
+    private static class PreReservationRefusal extends DarkMinterClientException {
+        PreReservationRefusal(HttpRequest request, String code, String message, String body) {
+            super(503, request.method(), request.uri(), code, true, message, body);
+        }
+    }
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -105,8 +115,7 @@ public class DarkMinterClient {
         for (int attempt = 0; ; attempt++) {
             try {
                 return sendMutationOnce("POST", uri, authority, body, builder, responseType, true, batch);
-            } catch (DarkMinterClientException e) {
-                if (!isPreReservationRefusal(e)) throw e;
+            } catch (PreReservationRefusal e) {
                 if (attempt == 0 && properties.getMinter().getRetry().getMaxRetries() > 0) {
                     // Keep the page transaction short. Longer waits belong to scheduled staging.
                     Duration delay = Duration.ofSeconds(Math.min(1, retryDelay(0).toSeconds()));
@@ -118,11 +127,6 @@ public class DarkMinterClient {
                 throw new ReservationDeferred(retryAt);
             }
         }
-    }
-
-    private static boolean isPreReservationRefusal(DarkMinterClientException e) {
-        return e.getStatusCode() == 503 && e.isRetryable()
-                && ReservationDeferred.AUTHORITY_STATUS_UNAVAILABLE.equals(e.getErrorCode());
     }
 
     private <T> T sendMutationOnce(String method, URI uri, String authority, byte[] body,
@@ -138,9 +142,9 @@ public class DarkMinterClient {
         HttpRequest request = builder.build();
         tracking.markPending(reservation ? "RESERVE" : "STAGE", batch);
         try {
-            return sendJsonRequestOnce(request, responseType);
+            return sendJsonRequestOnce(request, responseType, reservation);
         } catch (DarkMinterClientException e) {
-            if (reservation && isPreReservationRefusal(e)) throw e;
+            if (reservation && e instanceof PreReservationRefusal) throw e;
             if (e.isRetryable() || "CLIENT_INTERRUPTED".equals(e.getErrorCode())
                     || "SIGNED_REQUEST_REPLAY".equals(e.getErrorCode())) {
                 throw new DarkMinterClientException(e.getStatusCode(), method, uri,
@@ -191,7 +195,7 @@ public class DarkMinterClient {
 
         for (int retry = 0; retry <= maxRetries; retry++) {
             try {
-                return sendJsonRequestOnce(request, responseType);
+                return sendJsonRequestOnce(request, responseType, false);
             } catch (DarkMinterClientException e) {
                 lastException = e;
                 if (!shouldRetry(e, retry, maxRetries)) {
@@ -216,7 +220,7 @@ public class DarkMinterClient {
         throw lastException;
     }
 
-    private <T> T sendJsonRequestOnce(HttpRequest request, Class<T> responseType) {
+    private <T> T sendJsonRequestOnce(HttpRequest request, Class<T> responseType, boolean reservation) {
         logger.debug("Calling dARK minter [{} {}]", request.method(), request.uri());
 
         try {
@@ -227,10 +231,17 @@ public class DarkMinterClient {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 String errorMessage = extractErrorMessage(body);
                 String errorCode = extractErrorCode(response);
-                boolean retryable = extractRetryable(response, errorCode) && !errorCode.startsWith("SIGNED_")
+                var retryableHeader = response.headers().firstValue(DARK_RETRYABLE_HEADER)
+                        .filter(value -> "true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value))
+                        .map(Boolean::parseBoolean);
+                boolean retryable = retryableHeader.orElse(response.statusCode() >= 500) && !errorCode.startsWith("SIGNED_")
                         && !errorCode.equals("AUTHORITY_MISMATCH");
                 logger.warn("dARK minter rejected request [{} {}] with status {}, errorCode={}, retryable={} and body {}",
                         request.method(), request.uri(), response.statusCode(), errorCode, retryable, body);
+                if (reservation && response.statusCode() == 503 && retryableHeader.orElse(false)
+                        && PRE_RESERVATION_CODES.contains(errorCode)) {
+                    throw new PreReservationRefusal(request, errorCode, errorMessage, body);
+                }
                 throw new DarkMinterClientException(
                         response.statusCode(),
                         request.method(),
@@ -366,11 +377,4 @@ public class DarkMinterClient {
                 .orElse(DarkMinterClientException.UNKNOWN_ERROR_CODE);
     }
 
-    private boolean extractRetryable(HttpResponse<String> response, String errorCode) {
-        return response.headers()
-                .firstValue(DARK_RETRYABLE_HEADER)
-                .map(value -> value.equalsIgnoreCase("true"))
-                .orElse(response.statusCode() >= 500
-                        && !ReservationDeferred.AUTHORITY_STATUS_UNAVAILABLE.equals(errorCode));
-    }
 }

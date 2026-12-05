@@ -134,7 +134,7 @@ Esta implementación usa permisos POSIX y está prevista para una única instanc
 
 ### Peticiones y recuperación
 
-Las reservas batch y los PUT de metadatos llevan firma DARK2. El cuerpo JSON se serializa una sola vez y se firma el buffer enviado. Las lecturas conservan el backoff configurado. Para una reserva firmada, el cliente admite un segundo envío únicamente cuando Minter responde 503 con `X-DARK-Error-Code: AUTHORITY_STATUS_UNAVAILABLE` y `X-DARK-Retryable: true`. Usa los mismos OAI IDs y firma de nuevo con otro nonce. El proxy debe preservar path y query y el reloj del servidor debe estar sincronizado.
+Las reservas batch y los PUT de metadatos llevan firma DARK2. El cuerpo JSON se serializa una sola vez y se firma el buffer enviado. Las lecturas conservan el backoff configurado. Para una reserva firmada, el cliente admite un segundo envío únicamente cuando Minter responde 503 con el código `AUTHORITY_STATUS_UNAVAILABLE` o `AUTHORIZATION_CHECK_UNAVAILABLE` en la cabecera `X-DARK-Error-Code` y con `X-DARK-Retryable: true` explícito. Usa los mismos OAI IDs y firma de nuevo con otro nonce. El proxy debe preservar path y query y el reloj del servidor debe estar sincronizado.
 
 Si ese rechazo persiste, el cliente pausa las reservas de esa autoridad y ese Minter. El seguimiento conserva cada OAI ID afectado con `RESERVATION_PENDING` y la hora UTC `retryAt`. La pasada de stage puede continuar con los registros que ya tienen ARK. La próxima pasada programada que encuentre el registro una vez vencida la espera retoma la reserva. Esto requiere tener stage programado. El primer reintento usa el primer backoff, limitado a un segundo; la pausa posterior usa el siguiente valor configurado, con un mínimo de un segundo. Con `maxRetries=0` se pasa directamente a la pausa.
 
@@ -145,6 +145,22 @@ La gestión está disponible bajo `/api/v5/dark/authentication`, con acceso ADMI
 DARK2 admite HTTP y HTTPS. Si se utiliza HTTP, la interfaz muestra una advertencia: la firma autentica la petición, pero el transporte no cifra los datos. Se recomienda HTTPS.
 
 Las modificaciones DARK2 envían los seis encabezados de firma y también `X-Authority-Id` con exactamente la misma autoridad. Esto permite la identidad explícita que el minter exige cuando su verificación de firmas está desactivada. En el servidor, `MINTER_SIGNED_AUTH_ENABLED` determina si se verifica la firma.
+
+### Verificación de reintentos de reserva (2026-12-05)
+
+La suite Maven local completó 90 pruebas. Verificó el rechazo temporal explícito
+con ambos códigos, la pausa por autoridad y el uso de los mismos IDs con un nuevo
+nonce. Cubrió la pérdida de respuesta y el 503 sin ambas cabeceras explícitas,
+que conservan el resultado como desconocido.
+
+El ensayo de Omarchy comprobó el contrato HTTP de Minter con Besu y PostgreSQL.
+Después de perder la respuesta tras el commit, la recuperación devolvió el
+mismo ARK y dejó una sola fila. Al revocar el NAAN, Besu revirtió la publicación
+y Minter denegó la siguiente reserva tras caducar la caché.
+[Resultados del ensayo de Omarchy](https://github.com/LA-Referencia-IOI/dark-core-minter-api/blob/97d8208a990ee730e316c07873f5090f652135ad/README.md#reservation-authorization-validation-2026-12-05)
+
+SHA-256 del log Maven
+`cdd365c28d22c7aeffc34491ead345b68252d3b60df7e168b9e003bfdae12a29`.
 
 ### Recuperación tras una caída
 
