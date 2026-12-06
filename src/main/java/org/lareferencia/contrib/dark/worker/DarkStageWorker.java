@@ -27,6 +27,7 @@ import org.lareferencia.core.metadata.IMetadataStore;
 import org.lareferencia.core.metadata.ISnapshotStore;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.metadata.SnapshotMetadata;
+import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.repository.catalog.CatalogDatabaseManager;
 import org.lareferencia.core.repository.catalog.OAIRecord;
 import org.lareferencia.core.service.management.SnapshotLogService;
@@ -237,9 +238,9 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
             return;
         }
 
-        if (existingRecord != null && !existingRecord.hasArk()
-                && darkErrorCodec.reservationWaiting(existingRecord.getLastError(), Instant.now())) {
-            return;
+        if (existingRecord != null && !existingRecord.hasArk()) {
+            var pending = darkErrorCodec.readPendingReservation(existingRecord.getLastError());
+            if (pending != null && !pending.due(Instant.now(), darkProperties)) return;
         }
 
         DarkStageCandidate candidate;
@@ -409,6 +410,44 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         return new DarkManualProgress("STAGE", runProcessed, runStageSuccesses, runSkippedUnchanged, runErrors);
     }
 
+    /** The caller owns a page transaction; remote receipts still commit individually in postPage. */
+    void retryReservations(Network network, Long snapshotId, String naan, List<String> ids) {
+        currentArkNaan = naan;
+        setRunningContext(new NetworkRunningContext(network));
+        prePage(); // Serialize with regular stage and reconcile before re-reading the tracking rows.
+        if (!naan.equals(darkNetworkSettingsResolver.resolveArkNaan(network))) return;
+        snapshotMetadata = snapshotStore.getSnapshotMetadata(snapshotId);
+        if (snapshotMetadata == null || snapshotMetadata.getNetwork() == null
+                || !network.getId().equals(snapshotMetadata.getNetwork().getId())) {
+            throw new IllegalStateException("Reservation source snapshot unavailable: " + snapshotId);
+        }
+        var rows = new HashMap<String, DarkTrackingRecord>();
+        for (var row : darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn(naan, ids)) {
+            if (!row.hasArk() && row.getState() == DarkTrackingState.ERROR
+                    && snapshotId.equals(row.getSourceSnapshotId()) && network.getId().equals(row.getSourceNetworkId()))
+                rows.put(row.getOaiId(), row);
+        }
+        if (rows.isEmpty()) return;
+        var catalog = CatalogRecordPaginator.readOnly(snapshotMetadata, catalogDatabaseManager, List.copyOf(rows.keySet()));
+        catalog.setPageSize(rows.size());
+        var records = catalog.nextPage().getContent();
+        synchronized (darkProperties) {
+            darkMinterClient.requireModificationsEnabled();
+            currentSourceMetadataSchema = network.getMetadataStoreSchema();
+            currentTargetMetadataSchema = darkProperties.getMetadataSchema();
+            l1Profile = payloads.loadProfile(darkProperties.getL1TransformerId());
+            for (var record : records) {
+                var row = rows.get(record.getIdentifier());
+                var pending = darkErrorCodec.readPendingReservation(row.getLastError());
+                if (pending != null && pending.due(Instant.now(), darkProperties)
+                        && Objects.equals(record.getOriginalMetadataHash(), row.getSourceMetadataHash())) {
+                    processItem(record);
+                }
+            }
+            postPage();
+        }
+    }
+
     private boolean isManualCommand() {
         return runningContext instanceof DarkManualRunningContext;
     }
@@ -436,7 +475,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 response = darkMinterClient.reserveBatch(
                         darkProperties.getAuthorityId(), attempt(chunk));
             } catch (ReservationDeferred deferred) {
-                String pending = darkErrorCodec.pendingReservation(deferred.getRetryAt());
+                String pending = darkErrorCodec.pendingReservation(deferred);
                 for (DarkStageCandidate candidate : chunk) {
                     var previous = candidate.getExistingRecord();
                     // A definite refusal only describes this attempt. Retain any earlier uncertainty.

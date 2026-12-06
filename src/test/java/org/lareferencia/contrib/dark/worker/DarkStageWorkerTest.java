@@ -185,6 +185,8 @@ class DarkStageWorkerTest {
         var deferred = mock(org.lareferencia.contrib.dark.client.ReservationDeferred.class);
         var deadline = java.time.Instant.now().plusSeconds(60);
         when(deferred.getRetryAt()).thenReturn(deadline);
+        when(deferred.getAuthority()).thenReturn("authority-1");
+        when(deferred.getBaseUrl()).thenReturn(properties.getMinter().getBaseUrl());
         var ark = new ARKResponse();
         ark.setArk("ark:12345/example");
         ark.setState(DarkRemoteState.DRAFT);
@@ -201,8 +203,7 @@ class DarkStageWorkerTest {
         worker.prePage(); worker.processItem(item); worker.postPage();
         verify(darkMinterClient, times(1)).reserveBatch(any(), any());
         // Advance the persisted deadline, as on a later scheduled pass.
-        row.setLastError(new org.lareferencia.contrib.dark.services.DarkErrorCodec()
-                .pendingReservation(java.time.Instant.EPOCH));
+        row.setLastError(row.getLastError().replace(deadline.toString(), java.time.Instant.EPOCH.toString()));
         worker.prePage(); worker.processItem(item); worker.postPage();
         verify(darkMinterClient, times(2)).reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals(id)));
         verify(darkMinterClient, times(1)).stageArk(eq(ark.getArk()), any(), any());

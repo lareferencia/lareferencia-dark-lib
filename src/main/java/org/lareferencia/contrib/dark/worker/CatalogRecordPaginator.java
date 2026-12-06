@@ -56,7 +56,11 @@ public class CatalogRecordPaginator implements IPaginator<OAIRecord> {
     }
 
     public static CatalogRecordPaginator readOnly(SnapshotMetadata snapshot, CatalogDatabaseManager catalog) {
-        var pages = new CatalogRecordPaginator(snapshot, catalog);
+        return readOnly(snapshot, catalog, List.of());
+    }
+
+    static CatalogRecordPaginator readOnly(SnapshotMetadata snapshot, CatalogDatabaseManager catalog, List<String> ids) {
+        var pages = new CatalogRecordPaginator(snapshot, catalog, ids);
         pages.dataSource = catalog.readOnlyDataSource(snapshot);
         return pages;
     }

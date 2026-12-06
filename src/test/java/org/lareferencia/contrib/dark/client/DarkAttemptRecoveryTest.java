@@ -170,6 +170,30 @@ class DarkAttemptRecoveryTest {
         assertEquals(1, rows.count());
     }
 
+    @Test void pendingScanContinuesAfterCompletedRowsWithoutAdoptingUncertainAttempts() {
+        var codec = new DarkErrorCodec();
+        var marker = codec.pendingReservation(new ReservationDeferred(java.time.Instant.EPOCH,
+                properties.getAuthorityId(), properties.getMinter().getBaseUrl()));
+        for (String id : List.of("a", "b", "c", "uncertain", "already-reserved", "missing-snapshot")) {
+            var row = new DarkTrackingRecord();
+            row.setId(DarkTrackingRecordId.of("12345", id));
+            row.setState(DarkTrackingState.ERROR);
+            row.setSourceNetworkId(1L);
+            row.setSourceSnapshotId(id.equals("missing-snapshot") ? null : 9L);
+            row.setLastError(id.equals("uncertain") ? marker.replace("RESERVATION_PENDING",
+                    DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN) : marker);
+            if (id.equals("already-reserved")) row.setArk(ARK);
+            rows.save(row);
+        }
+        var limit = org.springframework.data.domain.PageRequest.of(0, 2);
+        var first = rows.pendingReservations("", "", limit);
+        assertEquals(List.of("a", "b"), first.stream().map(DarkTrackingRecord::getOaiId).toList());
+        first.forEach(row -> row.setLastError(null));
+        rows.saveAll(first);
+        assertEquals(List.of("c"), rows.pendingReservations("12345", "b", limit).stream()
+                .map(DarkTrackingRecord::getOaiId).toList());
+    }
+
     private void assertReservationId(HttpRequest request) throws Exception {
         var json = new ObjectMapper().readTree(DarkMinterClientTest.requestBody(request));
         assertEquals(OAI, json.at("/items/0/client_item_id").asText());

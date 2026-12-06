@@ -36,6 +36,18 @@ public interface DarkTrackingRepository extends JpaRepository<DarkTrackingRecord
         long getCount();
     }
 
+    // Keyset paging remains stable as completed rows leave the pending selection.
+    @Query("""
+            select r from DarkTrackingRecord r
+            where r.state = org.lareferencia.contrib.dark.domain.DarkTrackingState.ERROR
+              and r.ark is null and r.sourceNetworkId is not null and r.sourceSnapshotId is not null
+              and r.lastError like '%"code":"RESERVATION_PENDING"%'
+              and (r.id.arkNaan > :naan or (r.id.arkNaan = :naan and r.id.oaiId > :oai))
+            order by r.id.arkNaan, r.id.oaiId
+            """)
+    java.util.List<DarkTrackingRecord> pendingReservations(@Param("naan") String naan,
+            @Param("oai") String oai, Pageable limit);
+
     Optional<DarkTrackingRecord> findByArk(String ark);
 
     Optional<DarkTrackingRecord> findByIdArkNaanAndIdOaiId(String arkNaan, String oaiId);

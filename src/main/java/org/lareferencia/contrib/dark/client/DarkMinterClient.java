@@ -109,7 +109,7 @@ public class DarkMinterClient {
         var target = new ReservationTarget(uri, authority);
         Instant retryAt = reservationPauses.get(target);
         if (retryAt != null && Instant.now().isBefore(retryAt)) {
-            throw new ReservationDeferred(retryAt);
+            throw new ReservationDeferred(retryAt, authority, properties.getMinter().getBaseUrl());
         }
         reservationPauses.remove(target);
         for (int attempt = 0; ; attempt++) {
@@ -124,7 +124,7 @@ public class DarkMinterClient {
                 }
                 retryAt = Instant.now().plusSeconds(Math.max(1, retryDelay(attempt).toSeconds()));
                 reservationPauses.put(target, retryAt);
-                throw new ReservationDeferred(retryAt);
+                throw new ReservationDeferred(retryAt, authority, properties.getMinter().getBaseUrl());
             }
         }
     }
