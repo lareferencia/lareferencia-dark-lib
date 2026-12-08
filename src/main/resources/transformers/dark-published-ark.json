@@ -1,0 +1,17 @@
+{
+  "format": "lareferencia-harvester-configuration",
+  "version": 1,
+  "kind": "transformer",
+  "configuration": {
+    "name": "dARK · ARK publicado",
+    "description": "Incorpora al XML cosechado el ARK publicado en el seguimiento local de la red.",
+    "rules": [
+      {
+        "name": "Agregar identificador ARK publicado",
+        "runOrder": 1,
+        "className": "org.lareferencia.contrib.dark.rules.DarkIdentifierAddRule",
+        "configuration": {}
+      }
+    ]
+  }
+}

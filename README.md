@@ -11,6 +11,12 @@ into harvested records.
 Level 1 authors are read from `dc.creator`, with `dc.contributor.author` as a
 fallback. Values formatted as `Name|||ORCID` are sent as `Name`.
 
+### Añadir el ARK publicado al XML cosechado
+
+En **Transformadores**, añade la regla **Agregar identificador ARK publicado** al perfil de transformación de la red. También puedes importar el [perfil de una sola regla](src/main/resources/transformers/dark-published-ark.json). El campo XOAI de destino es `dc.identifier.dark` por defecto. Puedes elegir otro, por ejemplo `dc.identifier.uri`.
+
+La regla consulta `dark_tracking_record` por el atributo `ark_naan` de la red y el identificador OAI-PMH del registro. Si el perfil también reescribe ese identificador, coloca primero la regla de ARK para que consulte el identificador de origen. Cuando el seguimiento indica `PUBLISHED`, añade el ARK y conserva los demás valores del campo. Si el mismo ARK ya está allí, omite la escritura. Puedes usar **Probar esta regla** para ver el resultado en un registro cosechado. La incorporación al XML se produce al ejecutar la transformación después de que el seguimiento refleje la publicación.
+
 ### Elegir el transformador L1
 
 Si no eliges un transformador L1, el cosechador usa el mapeo integrado. Solo exige un título con contenido para previsualizar y enviar el L1. Incluye los autores y el año cuando puede extraerlos del registro.
