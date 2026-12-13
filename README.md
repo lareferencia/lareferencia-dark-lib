@@ -11,6 +11,30 @@ into harvested records.
 Level 1 authors are read from `dc.creator`, with `dc.contributor.author` as a
 fallback. Values formatted as `Name|||ORCID` are sent as `Name`.
 
+### Añadir el ARK publicado al XML cosechado
+
+En **Transformadores**, añade la regla **Agregar identificador ARK publicado** al perfil de transformación de la red. También puedes importar el [perfil de una sola regla](src/main/resources/transformers/dark-published-ark.json). El campo XOAI de destino es `dc.identifier.dark` por defecto. Puedes elegir otro, por ejemplo `dc.identifier.uri`.
+
+La regla consulta `dark_tracking_record` por el atributo `ark_naan` de la red y el identificador OAI-PMH del registro. Si el perfil también reescribe ese identificador, coloca primero la regla de ARK para que consulte el identificador de origen. Cuando el seguimiento indica `PUBLISHED`, añade el ARK y conserva los demás valores del campo. Si el mismo ARK ya está allí, omite la escritura. Puedes usar **Probar esta regla** para ver el resultado en un registro cosechado. La incorporación al XML se produce al ejecutar la transformación después de que el seguimiento refleje la publicación.
+
+### Elegir el transformador L1
+
+Si no eliges un transformador L1, el cosechador usa el mapeo integrado. Solo exige un título con contenido para previsualizar y enviar el L1. Incluye los autores y el año cuando puede extraerlos del registro.
+
+Para personalizar el mapeo, importa [dARK L1 · Base v1](src/main/resources/transformers/dark-l1-base-v1.json) desde **Transformadores** en el admin. Abre **Identificadores dARK → Configuración del minter**, pulsa **Editar**, elige el **Transformador L1** y guarda. También puedes clonar la plantilla y ajustar las reglas a los metadatos de tu instalación.
+
+La vista previa y el envío aplican las mismas reglas a una copia XOAI del registro de origen. El XML L2 y el identificador de seguimiento se conservan. El perfil base recoge título, autorías explícitas, fechas, tipo y derechos. El único campo bibliográfico obligatorio del perfil es un título con contenido. Las fechas se evalúan por orden de publicación, creación y fecha genérica. Si el grupo elegido contiene años distintos, se omite el año. El tipo admite una URI COAR, una equivalencia conocida o un literal local.
+
+Las reglas de un transformador elegido deben escribir el título en `dark.title`. Para personalizar la plantilla, las autorías van en `dark.author` y los derechos en `dark.rights`. Las reglas de fecha agrupan los valores en `dark.year.issued`, `dark.year.created` y `dark.year.generic`. Las de tipo usan `dark.type.declared` para un concepto COAR de origen, `dark.type.mapped` para una equivalencia del diccionario y `dark.type.literal` para el texto del repositorio.
+
+La petición al minter también requiere autoridad, URL de destino y XML L2. Para publicar un L1 sin autor o año, el minter y el resolver de destino deben admitir esos campos ausentes. La vista previa puede comprobarse antes de habilitar la publicación en ese destino.
+
+### Evaluar una colección antes del minting
+
+En **Identificadores dARK → Evaluación de colecciones**, elige una red para ver su última cosecha terminada y el número de registros activos. Puedes probar el mapeo integrado o elegir un transformador distinto del guardado en **Configuración**. La evaluación usa la preparación del envío sobre el catálogo completo, incluidos registros sin seguimiento. Se ejecuta en segundo plano y no reserva ARKs ni modifica la configuración.
+
+El resultado incluye el porcentaje preparable, el primer motivo de fallo de cada registro y hasta cinco identificadores OAI por motivo. La cobertura de autores, año, tipo y derechos se calcula sobre los preparables. **Gestión de ARKs** reúne las acciones sobre ARKs existentes. El enlace de una evaluación permite volver a su resultado mientras siga en la memoria del cosechador.
+
 The worker settings use nested configuration:
 
 ```properties
@@ -51,6 +75,13 @@ Without `--apply`, the command only validates the input and reports the rows it
 would import. Imported rows preserve their existing ARK and enter `UPDATE`
 state with no payload hash, so their first `DARK_STAGE_ACTION` sends the full
 metadata to dARK without reserving a new ARK.
+
+Scheduled staging compares a published record's stored SHA-256 with the digest
+of its target URL, Level 1 metadata, original metadata, deposit schema and
+media type. The hash uses UTF-8 JSON with object keys sorted at every depth.
+List order and original metadata text are significant. Records with a hash from
+the previous algorithm can be staged once again on their next scheduled run.
+See the [local IBICT pilot evidence](docs/evidence/ibict-stage-fingerprint-20261128.json).
 
 The importer extracts `ark_naan` from the ARK, maps the legacy dates to
 `created_at` and `updated_at`, and preserves `itemurl` as `target_url`. It
@@ -109,7 +140,9 @@ Esta implementación usa permisos POSIX y está prevista para una única instanc
 
 ### Peticiones y recuperación
 
-Las reservas batch y los PUT de metadatos llevan firma DARK2. El cuerpo JSON se serializa una sola vez y se firma el buffer enviado. Las modificaciones DARK2 no se reintentan en el cliente HTTP; las lecturas conservan el backoff configurado. El proxy debe preservar path y query y el reloj del servidor debe estar sincronizado.
+Las reservas batch y los PUT de metadatos llevan firma DARK2. El cuerpo JSON se serializa una sola vez y se firma el buffer enviado. Las lecturas conservan el backoff configurado. Para una reserva firmada, el cliente admite un segundo envío únicamente cuando Minter responde 503 con el código `AUTHORITY_STATUS_UNAVAILABLE` o `AUTHORIZATION_CHECK_UNAVAILABLE` en la cabecera `X-DARK-Error-Code` y con `X-DARK-Retryable: true` explícito. Usa los mismos OAI IDs y firma de nuevo con otro nonce. El proxy debe preservar path y query y el reloj del servidor debe estar sincronizado.
+
+Si ese rechazo persiste, el cliente pausa las reservas de esa autoridad y ese Minter. El seguimiento conserva cada OAI ID afectado con `RESERVATION_PENDING` y la hora UTC `retryAt`. La pasada de stage puede continuar con los registros que ya tienen ARK. Al arrancar, el cosechador busca reservas vencidas. Repite la búsqueda diez segundos después de terminar cada barrido, incluso si la última página ya terminó y no hay otra cosecha programada. Recupera los OAI IDs desde el snapshot registrado, comprueba el hash de origen y usa el mismo candado por NAAN que stage y reconcile. Si otro proceso ya completó el registro, lo omite. Los pendientes nuevos identifican también el Minter y la autoridad. Un cambio de destino deja esos registros pendientes. Los marcadores de versiones anteriores sólo guardaban el plazo y se recuperan con la configuración vigente si tienen la procedencia del snapshot. El primer reintento usa el primer backoff, limitado a un segundo; la pausa posterior usa el siguiente valor configurado, con un mínimo de un segundo. Con `maxRetries=0` se pasa directamente a la pausa.
 
 Una respuesta perdida de stage se registra como `MODIFICATION_OUTCOME_UNKNOWN`. Ese registro queda excluido de nuevos envíos automáticos hasta una revisión y un envío manual explícitos; leer el estado remoto no confirma qué payload se aceptó. La interfaz advierte antes del envío manual. Las reservas batch conservan los OAI IDs como `client_item_id` para recuperar las reservas activas en una ejecución posterior.
 
@@ -118,3 +151,25 @@ La gestión está disponible bajo `/api/v5/dark/authentication`, con acceso ADMI
 DARK2 admite HTTP y HTTPS. Si se utiliza HTTP, la interfaz muestra una advertencia: la firma autentica la petición, pero el transporte no cifra los datos. Se recomienda HTTPS.
 
 Las modificaciones DARK2 envían los seis encabezados de firma y también `X-Authority-Id` con exactamente la misma autoridad. Esto permite la identidad explícita que el minter exige cuando su verificación de firmas está desactivada. En el servidor, `MINTER_SIGNED_AUTH_ENABLED` determina si se verifica la firma.
+
+### Verificación de reintentos de reserva (2026-12-05)
+
+La suite Maven local completó 90 pruebas. Verificó el rechazo temporal explícito
+con ambos códigos, la pausa por autoridad y el uso de los mismos IDs con un nuevo
+nonce. Cubrió la pérdida de respuesta y el 503 sin ambas cabeceras explícitas,
+que conservan el resultado como desconocido.
+
+El ensayo de Omarchy comprobó el contrato HTTP de Minter con Besu y PostgreSQL.
+Después de perder la respuesta tras el commit, la recuperación devolvió el
+mismo ARK y dejó una sola fila. Al revocar el NAAN, Besu revirtió la publicación
+y Minter denegó la siguiente reserva tras caducar la caché.
+[Resultados del ensayo de Omarchy](https://github.com/LA-Referencia-IOI/dark-core-minter-api/blob/97d8208a990ee730e316c07873f5090f652135ad/README.md#reservation-authorization-validation-2026-12-05)
+
+SHA-256 del log Maven
+`cdd365c28d22c7aeffc34491ead345b68252d3b60df7e168b9e003bfdae12a29`.
+
+### Recuperación tras una caída
+
+Antes de cada petición de reserva o envío de metadatos, el cosechador confirma una marca pendiente en `last_error` de cada fila de `dark_tracking_record`. Al procesar la respuesta, actualiza esa misma fila. Una reserva confirmada conserva su ARK. Solo una respuesta de stage válida actualiza `stage_payload_hash`.
+
+Si el proceso se interrumpe antes de guardar la respuesta, la siguiente ejecución reutiliza el OAI ID para recuperar una reserva que el minter aún mantenga activa. Un stage incierto queda para revisión y reenvío manual. La URL y la autoridad se gestionan desde la configuración dARK. Antes de cambiar de minter, conviene resolver los envíos pendientes contra el destino original.

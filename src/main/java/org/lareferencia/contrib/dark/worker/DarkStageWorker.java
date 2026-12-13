@@ -1,6 +1,8 @@
 package org.lareferencia.contrib.dark.worker;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.lareferencia.contrib.dark.client.ARKResponse;
@@ -8,6 +10,7 @@ import org.lareferencia.contrib.dark.client.DarkMinterClient;
 import org.lareferencia.contrib.dark.client.DarkMinterClientException;
 import org.lareferencia.contrib.dark.client.DarkRemoteState;
 import org.lareferencia.contrib.dark.client.ReserveBatchResponse;
+import org.lareferencia.contrib.dark.client.ReservationDeferred;
 import org.lareferencia.contrib.dark.client.StageArkRequest;
 import org.lareferencia.contrib.dark.domain.DarkTrackingRecord;
 import org.lareferencia.contrib.dark.domain.DarkTrackingRecordId;
@@ -15,14 +18,16 @@ import org.lareferencia.contrib.dark.domain.DarkTrackingState;
 import org.lareferencia.contrib.dark.repositories.DarkTrackingRepository;
 import org.lareferencia.contrib.dark.services.DarkLevel1MetadataService;
 import org.lareferencia.contrib.dark.services.DarkErrorCodec;
+import org.lareferencia.contrib.dark.services.DarkAttemptTracking;
 import org.lareferencia.contrib.dark.services.DarkNetworkSettingsResolver;
-import org.lareferencia.contrib.dark.services.DarkOriginalMetadataTransformerService;
+import org.lareferencia.contrib.dark.services.DarkStagePayloadService;
 import org.lareferencia.contrib.dark.services.DarkProperties;
-import org.lareferencia.contrib.dark.services.UrlExtractionService;
+import org.lareferencia.core.worker.validation.ITransformer;
 import org.lareferencia.core.metadata.IMetadataStore;
 import org.lareferencia.core.metadata.ISnapshotStore;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.metadata.SnapshotMetadata;
+import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.repository.catalog.CatalogDatabaseManager;
 import org.lareferencia.core.repository.catalog.OAIRecord;
 import org.lareferencia.core.service.management.SnapshotLogService;
@@ -30,8 +35,12 @@ import org.lareferencia.core.worker.BaseBatchWorker;
 import org.lareferencia.core.worker.NetworkRunningContext;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -46,7 +55,8 @@ import java.util.Set;
 public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningContext> {
 
     private static final Logger logger = LogManager.getLogger(DarkStageWorker.class);
-    private static final ObjectMapper PAYLOAD_MAPPER = new ObjectMapper();
+    private static final ObjectWriter HASH_WRITER = new ObjectMapper().writer()
+            .with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
     private static final int SYSTEMIC_PREPARATION_MIN_RECORDS = 20;
     private static final double SYSTEMIC_PREPARATION_ERROR_RATIO = 0.90d;
 
@@ -61,9 +71,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
 
     @Autowired
     private DarkProperties darkProperties;
-
-    @Autowired
-    private UrlExtractionService urlExtractionService;
 
     @Autowired
     private DarkLevel1MetadataService level1MetadataService;
@@ -81,9 +88,19 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     private SnapshotLogService snapshotLogService;
 
     @Autowired
-    private DarkOriginalMetadataTransformerService darkOriginalMetadataTransformerService;
+    private DarkStagePayloadService payloads;
+
+    private ITransformer l1Profile;
 
     private final DarkErrorCodec darkErrorCodec = new DarkErrorCodec();
+
+    private TransactionTemplate outsidePage;
+
+    @Autowired
+    void configureAttemptTransactions(PlatformTransactionManager manager) {
+        outsidePage = new TransactionTemplate(manager);
+        outsidePage.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+    }
 
     private SnapshotMetadata snapshotMetadata;
     private String currentArkNaan;
@@ -148,6 +165,8 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         }
 
         snapshotMetadata = snapshotStore.getSnapshotMetadata(snapshotId);
+        Long profileId = darkProperties.getL1TransformerId();
+        l1Profile = payloads.loadProfile(profileId);
         Package workerPackage = DarkStageWorker.class.getPackage();
         String implementationVersion = workerPackage != null ? workerPackage.getImplementationVersion() : null;
         String codeSource = DarkStageWorker.class.getProtectionDomain() != null
@@ -167,7 +186,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 currentSourceMetadataSchema,
                 currentTargetMetadataSchema,
                 !currentSourceMetadataSchema.equals(currentTargetMetadataSchema),
-                DarkLevel1MetadataService.MAPPING_VERSION,
+                profileId == null ? DarkLevel1MetadataService.MAPPING_VERSION : "transformer-" + profileId,
                 implementationVersion != null ? implementationVersion : "unknown",
                 codeSource));
         List<String> selectedOaiIds = runningContext instanceof DarkManualRunningContext manualContext
@@ -180,6 +199,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
 
     @Override
     public void prePage() {
+        darkTrackingRepository.lockWorkerPage(currentArkNaan);
         recordsToReserve.clear();
         recordsToStage.clear();
         pageProcessed = 0;
@@ -218,6 +238,11 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
             return;
         }
 
+        if (existingRecord != null && !existingRecord.hasArk()) {
+            var pending = darkErrorCodec.readPendingReservation(existingRecord.getLastError());
+            if (pending != null && !pending.due(Instant.now(), darkProperties)) return;
+        }
+
         DarkStageCandidate candidate;
         try {
             candidate = prepareStageCandidate(record, existingRecord);
@@ -231,7 +256,8 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                     + " | " + authorFieldDiagnostics(record)
                     + " | message=" + safeErrorMessage(e));
             persistError(record.getIdentifier(), null, record.getOriginalMetadataHash(),
-                    darkErrorCodec.encode(e, "VALIDATE_PAYLOAD"));
+                    existingRecord != null && darkErrorCodec.hasUnknownOutcome(existingRecord.getLastError())
+                            ? existingRecord.getLastError() : darkErrorCodec.encode(e, "VALIDATE_PAYLOAD"));
             return;
         }
 
@@ -286,32 +312,14 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
 
     private DarkStageCandidate prepareStageCandidate(OAIRecord record, DarkTrackingRecord existingRecord) throws Exception {
         String originalMetadata = metadataStore.getMetadata(snapshotMetadata, record.getOriginalMetadataHash());
-        String metadataForMinter = darkOriginalMetadataTransformerService.transformForMinter(
-                record.getIdentifier(),
-                record.getDatestamp(),
-                originalMetadata,
-                currentSourceMetadataSchema,
-                currentTargetMetadataSchema);
-        String extractionMetadata = selectXoaiMetadata(originalMetadata, metadataForMinter);
-        OAIRecordMetadata metadata = new OAIRecordMetadata(record.getIdentifier(), extractionMetadata);
-        String targetUrl = urlExtractionService.extractBestUrl(metadata);
-        if (targetUrl == null || targetUrl.isBlank()) {
-            throw new IllegalStateException("No target URL could be extracted");
-        }
-
-        Map<String, Object> minimalMetadata = level1MetadataService.buildMinimalMetadata(
-                record.getIdentifier(),
-                metadata,
-                targetUrl);
-        String stagePayloadHash = calculateStagePayloadHash(metadataForMinter, minimalMetadata, targetUrl);
+        StageArkRequest request = payloads.prepare(l1Profile, snapshotMetadata, record, originalMetadata,
+                currentSourceMetadataSchema, currentTargetMetadataSchema);
 
         return DarkStageCandidate.builder()
                 .oaiId(record.getIdentifier())
                 .sourceMetadataHash(record.getOriginalMetadataHash())
-                .stagePayloadHash(stagePayloadHash)
-                .targetUrl(targetUrl)
-                .originalMetadata(metadataForMinter)
-                .minimalMetadata(minimalMetadata)
+                .stagePayloadHash(calculateStagePayloadHash(request))
+                .request(request)
                 .existingRecord(existingRecord)
                 .ark(existingRecord != null ? existingRecord.getArk() : null)
                 .build();
@@ -329,10 +337,11 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                     + " | errors=" + pageErrors
                     + " | dominantErrorCount=" + dominantPreparationErrorCount());
         } else {
-            reservePendingRecords();
-            if (!pageHaltedBySystemicError) {
-                stagePendingRecords(recordsToStage);
-            }
+            // Each reply must commit before the next send, even if the surrounding page later rolls back.
+            outsidePage.executeWithoutResult(ignored -> {
+                reservePendingRecords();
+                if (!pageHaltedBySystemicError) stagePendingRecords(recordsToStage);
+            });
         }
         logger.debug(String.format(
                 "DARK stage page | network=%s | page=%s | processed=%s | reserve=%s | stage=%s | unchanged=%s | succeeded=%s | errors=%s | reserveFailed=%s | stageFailed=%s",
@@ -401,8 +410,53 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         return new DarkManualProgress("STAGE", runProcessed, runStageSuccesses, runSkippedUnchanged, runErrors);
     }
 
+    /** The caller owns a page transaction; remote receipts still commit individually in postPage. */
+    void retryReservations(Network network, Long snapshotId, String naan, List<String> ids) {
+        currentArkNaan = naan;
+        setRunningContext(new NetworkRunningContext(network));
+        prePage(); // Serialize with regular stage and reconcile before re-reading the tracking rows.
+        if (!naan.equals(darkNetworkSettingsResolver.resolveArkNaan(network))) return;
+        snapshotMetadata = snapshotStore.getSnapshotMetadata(snapshotId);
+        if (snapshotMetadata == null || snapshotMetadata.getNetwork() == null
+                || !network.getId().equals(snapshotMetadata.getNetwork().getId())) {
+            throw new IllegalStateException("Reservation source snapshot unavailable: " + snapshotId);
+        }
+        var rows = new HashMap<String, DarkTrackingRecord>();
+        for (var row : darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn(naan, ids)) {
+            if (!row.hasArk() && row.getState() == DarkTrackingState.ERROR
+                    && snapshotId.equals(row.getSourceSnapshotId()) && network.getId().equals(row.getSourceNetworkId()))
+                rows.put(row.getOaiId(), row);
+        }
+        if (rows.isEmpty()) return;
+        var catalog = CatalogRecordPaginator.readOnly(snapshotMetadata, catalogDatabaseManager, List.copyOf(rows.keySet()));
+        catalog.setPageSize(rows.size());
+        var records = catalog.nextPage().getContent();
+        synchronized (darkProperties) {
+            darkMinterClient.requireModificationsEnabled();
+            currentSourceMetadataSchema = network.getMetadataStoreSchema();
+            currentTargetMetadataSchema = darkProperties.getMetadataSchema();
+            l1Profile = payloads.loadProfile(darkProperties.getL1TransformerId());
+            for (var record : records) {
+                var row = rows.get(record.getIdentifier());
+                var pending = darkErrorCodec.readPendingReservation(row.getLastError());
+                if (pending != null && pending.due(Instant.now(), darkProperties)
+                        && Objects.equals(record.getOriginalMetadataHash(), row.getSourceMetadataHash())) {
+                    processItem(record);
+                }
+            }
+            postPage();
+        }
+    }
+
     private boolean isManualCommand() {
         return runningContext instanceof DarkManualRunningContext;
+    }
+
+    private DarkAttemptTracking.Batch attempt(List<DarkStageCandidate> candidates) {
+        var items = candidates.stream().map(candidate -> new DarkAttemptTracking.Item(
+                candidate.getOaiId(), candidate.getArk(), candidate.getStagePayloadHash(), candidate.getSourceMetadataHash(),
+                candidate.getRequest().getTarget(), runningContext.getNetwork().getId(), snapshotMetadata.getSnapshotId())).toList();
+        return new DarkAttemptTracking.Batch(currentArkNaan, items);
     }
 
     private void reservePendingRecords() {
@@ -419,20 +473,34 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
             ReserveBatchResponse response;
             try {
                 response = darkMinterClient.reserveBatch(
-                        darkProperties.getAuthorityId(),
-                        currentArkNaan,
-                        chunk.stream().map(DarkStageCandidate::getOaiId).toList());
+                        darkProperties.getAuthorityId(), attempt(chunk));
+            } catch (ReservationDeferred deferred) {
+                String pending = darkErrorCodec.pendingReservation(deferred);
+                for (DarkStageCandidate candidate : chunk) {
+                    var previous = candidate.getExistingRecord();
+                    // A definite refusal only describes this attempt. Retain any earlier uncertainty.
+                    if (previous != null && darkErrorCodec.hasUnknownOutcome(previous.getLastError())) continue;
+                    var record = darkTrackingRepository.findById(trackingId(candidate.getOaiId()))
+                            .orElseGet(DarkTrackingRecord::new);
+                    if (record.hasArk()) continue;
+                    record.setArkNaan(currentArkNaan);
+                    record.setOaiId(candidate.getOaiId());
+                    record.setSourceMetadataHash(candidate.getSourceMetadataHash());
+                    applySourceProvenance(record);
+                    record.setState(DarkTrackingState.ERROR);
+                    record.setLastError(pending);
+                    darkTrackingRepository.save(record);
+                }
+                logWarn("DARK reservation deferred | records=" + chunk.size() + " | retryAt=" + deferred.getRetryAt());
+                continue;
             } catch (DarkMinterClientException e) {
-                if (DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN.equals(e.getErrorCode())) {
-                    // Stable OAI IDs are retained for recovery through the minter's active batch reservations.
-                    for (DarkStageCandidate candidate : chunk)
-                        persistReservationError(candidate, candidate.getOaiId(), darkErrorCodec.encode(e, "RESERVE"));
+                for (DarkStageCandidate candidate : chunk) {
+                    persistReservationError(candidate, candidate.getOaiId(), darkErrorCodec.encode(e, "RESERVE"));
                 }
                 handleReservationMinterFailure(e);
                 break;
             }
             validateReserveResponse(response);
-            failOnSystemicReservationFailure(response, chunk.size());
             Map<String, ARKResponse> resultsByItemId = new HashMap<>();
             for (ARKResponse result : response.getResults()) {
                 if (result != null && result.getClientItemId() != null) {
@@ -450,11 +518,13 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 }
                 logWarn("DARK stage reservation error for record " + error.getClientItemId() + ": " + error.getError());
                 DarkStageCandidate failedCandidate = findCandidate(chunk, error.getClientItemId());
+                if (failedCandidate == null) continue;
                 persistReservationError(failedCandidate, error.getClientItemId(),
                         darkErrorCodec.encode("REMOTE_PERMANENT", "RESERVATION_FAILED", "RESERVE", null,
                                 false, error.getError(), Map.of()));
             }
 
+            failOnSystemicReservationFailure(response, chunk.size());
             List<DarkStageCandidate> reservedCandidates = new ArrayList<>();
             for (DarkStageCandidate candidate : chunk) {
                 ARKResponse result = resultsByItemId.get(candidate.getOaiId());
@@ -464,13 +534,13 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                     }
                     logWarn("DARK stage reservation returned no ARK for record " + candidate.getOaiId());
                     persistReservationError(candidate, candidate.getOaiId(),
-                            darkErrorCodec.encode("REMOTE_PERMANENT", "RESERVATION_RESULT_MISSING", "RESERVE", null,
+                            darkErrorCodec.encode("REMOTE_TRANSIENT", DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, "RESERVE", null,
                                     false, "ARK reservation did not return a result for the record", Map.of()));
                     continue;
                 }
                 if (result.getArk() == null || result.getArk().isBlank()) {
                     persistReservationError(candidate, candidate.getOaiId(),
-                            darkErrorCodec.encode("REMOTE_PERMANENT", "RESERVATION_ARK_MISSING", "RESERVE", null,
+                            darkErrorCodec.encode("REMOTE_TRANSIENT", DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, "RESERVE", null,
                                     false, "ARK reservation returned a blank ARK", Map.of()));
                     continue;
                 }
@@ -541,29 +611,23 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                         && !manualStageAllowed(candidate)) {
                     continue;
                 }
-                StageArkRequest request = StageArkRequest.builder()
-                        .authorityId(darkProperties.getAuthorityId())
-                        .target(candidate.getTargetUrl())
-                        .minimalMetadata(candidate.getMinimalMetadata())
-                        .originalMetadata(candidate.getOriginalMetadata())
-                        .metadataSchema(darkProperties.getMetadataSchema())
-                        .metadataMediaType(darkProperties.getMetadataMediaType())
-                        .build();
-
                 logger.debug("DARK stage sending metadata for record {} to ARK {}", candidate.getOaiId(), ark);
-                ARKResponse response = darkMinterClient.stageArk(ark, request);
+                ARKResponse response = darkMinterClient.stageArk(ark, candidate.getRequest(), attempt(List.of(candidate)));
                 stageSubmitted = true;
                 validateStageResponse(candidate, response);
                 persistSuccess(candidate, response);
             } catch (DarkMinterClientException e) {
-                if (stageSubmitted && "dark2".equals(darkProperties.getMinter().getAuthentication().getMode())) {
+                if (stageSubmitted) {
                     e = new DarkMinterClientException(e.getStatusCode(), DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN,
                             true, "Minter response could not confirm the submitted stage; reconcile before resending");
                 }
+                var previous = candidate.getExistingRecord();
+                String stageError = previous != null && darkErrorCodec.hasUnknownOutcome(previous.getLastError())
+                        ? previous.getLastError() : darkErrorCodec.encode(e, "STAGE");
                 if (e.isRetryable()) {
                     logError("DARK stage stopping because dARK minter returned a retryable error while staging record "
                             + candidate.getOaiId() + " | errorCode=" + e.getErrorCode() + ": " + e.getMessage());
-                    persistRetryableStageFailure(candidate, darkErrorCodec.encode(e, "STAGE"));
+                    persistRetryableStageFailure(candidate, stageError);
                     pageHaltedBySystemicError = true;
                     stop();
                     return;
@@ -571,20 +635,18 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 if (e.isSystemic()) {
                     logError("DARK stage stopping because dARK minter returned a non-retryable systemic error while staging record "
                             + candidate.getOaiId() + " | errorCode=" + e.getErrorCode() + ": " + e.getMessage());
-                    if (candidate.getExistingRecord() == null || !candidate.getExistingRecord().hasArk()) {
-                        persistReservedFailure(candidate, darkErrorCodec.encode(e, "STAGE"));
-                    }
+                    persistRetryableStageFailure(candidate, stageError);
                     pageHaltedBySystemicError = true;
                     stop();
                     return;
                 }
                 if (candidate.getExistingRecord() == null || !candidate.getExistingRecord().hasArk()) {
                     logWarn("DARK stage failed after reserving ARK " + ark + " for record " + candidate.getOaiId() + ": " + e.getMessage());
-                    persistReservedFailure(candidate, darkErrorCodec.encode(e, "STAGE"));
+                    persistReservedFailure(candidate, stageError);
                 } else {
                     logWarn("DARK stage failed updating ARK " + ark + " for record " + candidate.getOaiId() + ": " + e.getMessage());
                     persistError(candidate.getOaiId(), ark, candidate.getSourceMetadataHash(),
-                            darkErrorCodec.encode(e, "STAGE"));
+                            stageError);
                 }
             }
         }
@@ -623,8 +685,10 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
             return false;
         }
 
-        record.setLastError(darkErrorCodec.encode("CONFLICT", "REMOTE_TOMBSTONE", "READ_REMOTE_STATE", null,
-                false, "Remote ARK is tombstoned and cannot be staged", Map.of("remoteState", remoteState.name())));
+        if (!darkErrorCodec.hasUnknownOutcome(record.getLastError())) {
+            record.setLastError(darkErrorCodec.encode("CONFLICT", "REMOTE_TOMBSTONE", "READ_REMOTE_STATE", null,
+                    false, "Remote ARK is tombstoned and cannot be staged", Map.of("remoteState", remoteState.name())));
+        }
         darkTrackingRepository.save(record);
         pageErrors++;
         runErrors++;
@@ -638,8 +702,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         record.setOaiId(candidate.getOaiId());
         record.setArk(candidate.getArk());
         record.setSourceMetadataHash(candidate.getSourceMetadataHash());
-        record.setStagePayloadHash(candidate.getStagePayloadHash());
-        record.setTargetUrl(candidate.getTargetUrl());
+        record.setTargetUrl(candidate.getRequest().getTarget());
         record.setState(DarkTrackingState.RESERVED);
         record.setLastError(null);
         darkTrackingRepository.save(record);
@@ -654,7 +717,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         applySourceProvenance(record);
         record.setSourceMetadataHash(candidate.getSourceMetadataHash());
         record.setStagePayloadHash(candidate.getStagePayloadHash());
-        record.setTargetUrl(candidate.getTargetUrl());
+        record.setTargetUrl(candidate.getRequest().getTarget());
         record.setState(response.getState().toTrackingState());
         record.setLastError(null);
         record.setLastStagedAt(LocalDateTime.now());
@@ -678,8 +741,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         record.setArk(candidate.getArk());
         applySourceProvenance(record);
         record.setSourceMetadataHash(candidate.getSourceMetadataHash());
-        record.setStagePayloadHash(candidate.getStagePayloadHash());
-        record.setTargetUrl(candidate.getTargetUrl());
+        record.setTargetUrl(candidate.getRequest().getTarget());
         record.setState(DarkTrackingState.ERROR);
         record.setLastError(error);
         darkTrackingRepository.save(record);
@@ -695,9 +757,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         record.setArk(candidate.getArk());
         applySourceProvenance(record);
         record.setSourceMetadataHash(candidate.getSourceMetadataHash());
-        // Preserve the last confirmed payload hash when the response was lost.
-        if (!darkErrorCodec.hasUnknownOutcome(error)) record.setStagePayloadHash(candidate.getStagePayloadHash());
-        record.setTargetUrl(candidate.getTargetUrl());
+        record.setTargetUrl(candidate.getRequest().getTarget());
         record.setState(retryableFailureState(candidate));
         record.setLastError(error);
         darkTrackingRepository.save(record);
@@ -758,34 +818,18 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         }
     }
 
-    private String calculateStagePayloadHash(
-            String originalMetadata,
-            Map<String, Object> minimalMetadata,
-            String targetUrl) throws Exception {
-        Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        payload.put("mappingVersion", DarkLevel1MetadataService.MAPPING_VERSION);
-        payload.put("sourceSchema", currentSourceMetadataSchema);
-        payload.put("targetSchema", currentTargetMetadataSchema);
-        payload.put("metadataMediaType", darkProperties.getMetadataMediaType());
-        payload.put("targetUrl", targetUrl);
-        payload.put("minimalMetadata", minimalMetadata);
-        payload.put("originalMetadata", originalMetadata);
+    private String calculateStagePayloadHash(StageArkRequest request) throws Exception {
+        // Fingerprint the deposit with unordered JSON object keys, including maps
+        // nested inside lists. List order and the original metadata text are significant.
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("targetSchema", request.getMetadataSchema());
+        payload.put("metadataMediaType", request.getMetadataMediaType());
+        payload.put("targetUrl", request.getTarget());
+        payload.put("minimalMetadata", request.getMinimalMetadata());
+        payload.put("originalMetadata", request.getOriginalMetadata());
         byte[] digest = MessageDigest.getInstance("SHA-256")
-                .digest(PAYLOAD_MAPPER.writeValueAsString(payload).getBytes(StandardCharsets.UTF_8));
+                .digest(HASH_WRITER.writeValueAsBytes(payload));
         return HexFormat.of().formatHex(digest);
-    }
-
-    private String selectXoaiMetadata(String sourceMetadata, String transformedMetadata) {
-        if ("xoai".equalsIgnoreCase(currentSourceMetadataSchema)) {
-            return sourceMetadata;
-        }
-        if ("xoai".equalsIgnoreCase(currentTargetMetadataSchema)) {
-            return transformedMetadata;
-        }
-        throw new IllegalStateException(
-                "Level 1 extraction requires XOAI source or target metadata schema"
-                        + " (source=" + currentSourceMetadataSchema
-                        + ", target=" + currentTargetMetadataSchema + ")");
     }
 
     private boolean hasSystemicPreparationFailure() {

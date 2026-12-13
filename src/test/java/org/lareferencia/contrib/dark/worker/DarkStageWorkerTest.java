@@ -17,6 +17,9 @@ import org.lareferencia.contrib.dark.services.DarkLevel1MetadataService;
 import org.lareferencia.contrib.dark.services.DarkNetworkSettingsResolver;
 import org.lareferencia.contrib.dark.services.DarkOriginalMetadataTransformerService;
 import org.lareferencia.contrib.dark.services.DarkProperties;
+import org.lareferencia.contrib.dark.services.DarkStagePayloadService;
+import org.lareferencia.contrib.dark.services.DarkL1TransformerService;
+import org.lareferencia.contrib.dark.client.StageArkRequest;
 import org.lareferencia.contrib.dark.services.UrlExtractionService;
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.metadata.IMetadataStore;
@@ -30,6 +33,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,10 +86,14 @@ class DarkStageWorkerTest {
 
     @BeforeEach
     void setUp() {
+        worker.configureAttemptTransactions(mock(org.springframework.transaction.PlatformTransactionManager.class));
         properties.setAuthorityId("authority-1");
         properties.setMetadataSchema("dublin_core");
         properties.setReserveBatchSize(100);
         ReflectionTestUtils.setField(worker, "darkProperties", properties);
+        ReflectionTestUtils.setField(worker, "payloads", new DarkStagePayloadService(properties,
+                darkOriginalMetadataTransformerService, urlExtractionService, level1MetadataService,
+                mock(DarkL1TransformerService.class)));
         ReflectionTestUtils.setField(worker, "snapshotMetadata", mockSnapshot());
         ReflectionTestUtils.setField(worker, "currentArkNaan", "12345");
         ReflectionTestUtils.setField(worker, "currentSourceMetadataSchema", "xoai");
@@ -103,7 +111,7 @@ class DarkStageWorkerTest {
                 new DarkMinterClientException(503, DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, true, "response lost"), "STAGE"));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", record.getIdentifier()))).thenReturn(Optional.of(tracked));
         worker.prePage(); worker.processItem(record); worker.postPage();
-        verify(darkMinterClient, never()).stageArk(any(), any());
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
         verify(metadataStore, never()).getMetadata(any(), any());
         assertEquals("confirmed-hash", tracked.getStagePayloadHash());
     }
@@ -126,13 +134,13 @@ class DarkStageWorkerTest {
         reserveItem.setState(DarkRemoteState.RESERVED);
         reserveItem.setClientItemId("oai:test:1");
         reserveResponse.setResults(List.of(reserveItem));
-        when(darkMinterClient.reserveBatch("authority-1", "12345", List.of("oai:test:1")))
+        when(darkMinterClient.reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals("oai:test:1"))))
                 .thenReturn(reserveResponse);
 
         ARKResponse stageResponse = new ARKResponse();
         stageResponse.setArk("ark:12345/abc");
         stageResponse.setState(DarkRemoteState.DRAFT);
-        when(darkMinterClient.stageArk(eq("ark:12345/abc"), any())).thenReturn(stageResponse);
+        when(darkMinterClient.stageArk(eq("ark:12345/abc"), any(), any())).thenReturn(stageResponse);
 
         worker.prePage();
         worker.processItem(record);
@@ -146,6 +154,7 @@ class DarkStageWorkerTest {
         assertEquals("ark:12345/abc", reserved.getArk());
         assertEquals(DarkTrackingState.RESERVED, reserved.getState());
         assertEquals("hash-1", reserved.getSourceMetadataHash());
+        org.junit.jupiter.api.Assertions.assertNull(reserved.getStagePayloadHash());
         assertEquals("https://example.org/resource/1", reserved.getTargetUrl());
 
         DarkTrackingRecord saved = captor.getAllValues().get(1);
@@ -155,6 +164,52 @@ class DarkStageWorkerTest {
         assertEquals("hash-1", saved.getSourceMetadataHash());
         assertEquals("https://example.org/resource/1", saved.getTargetUrl());
         assertEquals(DarkTrackingState.DRAFT, saved.getState());
+    }
+
+    @Test
+    void scheduledPassResumesDeferredBatchWithOriginalIds() throws Exception {
+        var id = "oai:deferred:1";
+        var item = OAIRecord.create(id, null, "hash", false);
+        var rows = new java.util.HashMap<DarkTrackingRecordId, DarkTrackingRecord>();
+        when(darkTrackingRepository.findById(any())).thenAnswer(call -> Optional.ofNullable(rows.get(call.getArgument(0))));
+        when(darkTrackingRepository.save(any())).thenAnswer(call -> {
+            DarkTrackingRecord row = call.getArgument(0);
+            rows.put(row.getId(), row);
+            return row;
+        });
+        when(metadataStore.getMetadata(any(), any())).thenReturn("<metadata/>");
+        when(darkOriginalMetadataTransformerService.transformForMinter(any(), any(), any(), any(), any()))
+                .thenReturn("<metadata/>");
+        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/1");
+        when(level1MetadataService.buildMinimalMetadata(any(), any(), any())).thenReturn(Map.of("title", "Test"));
+        var deferred = mock(org.lareferencia.contrib.dark.client.ReservationDeferred.class);
+        var deadline = java.time.Instant.now().plusSeconds(60);
+        when(deferred.getRetryAt()).thenReturn(deadline);
+        when(deferred.getAuthority()).thenReturn("authority-1");
+        when(deferred.getBaseUrl()).thenReturn(properties.getMinter().getBaseUrl());
+        var ark = new ARKResponse();
+        ark.setArk("ark:12345/example");
+        ark.setState(DarkRemoteState.DRAFT);
+        ark.setClientItemId(id);
+        var reserved = new ReserveBatchResponse();
+        reserved.setResults(List.of(ark));
+        when(darkMinterClient.reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals(id)))).thenThrow(deferred).thenReturn(reserved);
+        when(darkMinterClient.stageArk(eq(ark.getArk()), any(), any())).thenReturn(ark);
+
+        worker.prePage(); worker.processItem(item); worker.postPage();
+        var row = rows.get(DarkTrackingRecordId.of("12345", id));
+        assertTrue(row.getLastError().contains("RESERVATION_PENDING"));
+        assertEquals(1, rows.size());
+        worker.prePage(); worker.processItem(item); worker.postPage();
+        verify(darkMinterClient, times(1)).reserveBatch(any(), any());
+        // Advance the persisted deadline, as on a later scheduled pass.
+        row.setLastError(row.getLastError().replace(deadline.toString(), java.time.Instant.EPOCH.toString()));
+        worker.prePage(); worker.processItem(item); worker.postPage();
+        verify(darkMinterClient, times(2)).reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals(id)));
+        verify(darkMinterClient, times(1)).stageArk(eq(ark.getArk()), any(), any());
+        assertEquals(1, rows.size());
+        assertEquals(DarkTrackingState.DRAFT, row.getState());
+        org.junit.jupiter.api.Assertions.assertNull(row.getLastError());
     }
 
     @Test
@@ -175,12 +230,7 @@ class DarkStageWorkerTest {
         trackingRecord.setArkNaan("12345");
         trackingRecord.setArk("ark:12345/existing");
         trackingRecord.setSourceMetadataHash("hash-2");
-        trackingRecord.setStagePayloadHash(ReflectionTestUtils.invokeMethod(
-                worker,
-                "calculateStagePayloadHash",
-                "<metadata/>",
-                minimalMetadata,
-                "https://example.org/resource/2"));
+        trackingRecord.setStagePayloadHash(hashFor(minimalMetadata, "https://example.org/resource/2"));
         trackingRecord.setTargetUrl("https://example.org/resource/2");
         trackingRecord.setState(DarkTrackingState.DRAFT);
 
@@ -194,8 +244,8 @@ class DarkStageWorkerTest {
         verify(darkOriginalMetadataTransformerService).transformForMinter(any(), any(), any(), any(), any());
         verify(urlExtractionService).extractBestUrl(any());
         verify(level1MetadataService).buildMinimalMetadata(any(), any(), any());
-        verify(darkMinterClient, never()).reserveBatch(any(), any(), any());
-        verify(darkMinterClient, never()).stageArk(any(), any());
+        verify(darkMinterClient, never()).reserveBatch(any(), any());
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
         verify(darkTrackingRepository, never()).save(any(DarkTrackingRecord.class));
     }
 
@@ -216,15 +266,16 @@ class DarkStageWorkerTest {
         batchError.setClientItemId("oai:test:3");
         batchError.setError("(psycopg2.errors.InFailedSqlTransaction) current transaction is aborted, commands ignored until end of transaction block");
         reserveResponse.setErrors(List.of(batchError));
-        when(darkMinterClient.reserveBatch("authority-1", "12345", List.of("oai:test:3")))
+        when(darkMinterClient.reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals("oai:test:3"))))
                 .thenReturn(reserveResponse);
 
         worker.prePage();
         worker.processItem(record);
 
         assertThrows(DarkMinterClientException.class, () -> worker.postPage());
-        verify(darkMinterClient, never()).stageArk(any(), any());
-        verify(darkTrackingRepository, never()).save(any(DarkTrackingRecord.class));
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
+        verify(darkTrackingRepository).save(org.mockito.ArgumentMatchers.argThat(row ->
+                row.getLastError().contains("RESERVATION_FAILED")));
     }
 
     @Test
@@ -245,9 +296,9 @@ class DarkStageWorkerTest {
         reserveItem.setState(DarkRemoteState.RESERVED);
         reserveItem.setClientItemId("oai:test:4");
         reserveResponse.setResults(List.of(reserveItem));
-        when(darkMinterClient.reserveBatch("authority-1", "12345", List.of("oai:test:4")))
+        when(darkMinterClient.reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals("oai:test:4"))))
                 .thenReturn(reserveResponse);
-        when(darkMinterClient.stageArk(eq("ark:12345/retry"), any()))
+        when(darkMinterClient.stageArk(eq("ark:12345/retry"), any(), any()))
                 .thenThrow(new DarkMinterClientException(500, "Internal server error"));
 
         worker.prePage();
@@ -268,6 +319,7 @@ class DarkStageWorkerTest {
         assertEquals("ark:12345/retry", saved.getArk());
         assertEquals(DarkTrackingState.RESERVED, saved.getState());
         assertEquals("hash-4", saved.getSourceMetadataHash());
+        org.junit.jupiter.api.Assertions.assertNull(saved.getStagePayloadHash());
         assertEquals("https://example.org/resource/4", saved.getTargetUrl());
         assertTrue(saved.getLastError().contains("\"category\":\"REMOTE_TRANSIENT\""));
         assertTrue(saved.getLastError().contains("\"phase\":\"STAGE\""));
@@ -282,6 +334,7 @@ class DarkStageWorkerTest {
         trackingRecord.setArkNaan("12345");
         trackingRecord.setArk("ark:12345/update");
         trackingRecord.setSourceMetadataHash("hash-5-old");
+        trackingRecord.setStagePayloadHash("confirmed-A");
         trackingRecord.setTargetUrl("https://example.org/resource/5/old");
         trackingRecord.setState(DarkTrackingState.PUBLISHED);
 
@@ -292,8 +345,13 @@ class DarkStageWorkerTest {
         when(level1MetadataService.buildMinimalMetadata(eq("oai:test:5"), any(), eq("https://example.org/resource/5/new")))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:5"))).thenReturn(Optional.of(trackingRecord));
-        when(darkMinterClient.stageArk(eq("ark:12345/update"), any()))
-                .thenThrow(new DarkMinterClientException(500, "Internal server error"));
+        properties.getMinter().getAuthentication().setMode("dark2");
+        ARKResponse published = new ARKResponse();
+        published.setArk(trackingRecord.getArk());
+        published.setState(DarkRemoteState.PUBLISHED);
+        when(darkMinterClient.getArk(trackingRecord.getArk()))
+                .thenThrow(new DarkMinterClientException(503, "Preflight unavailable"))
+                .thenReturn(published);
 
         worker.prePage();
         worker.processItem(record);
@@ -304,9 +362,23 @@ class DarkStageWorkerTest {
         DarkTrackingRecord saved = captor.getValue();
         assertEquals(DarkTrackingState.UPDATE, saved.getState());
         assertEquals("hash-5-new", saved.getSourceMetadataHash());
+        assertEquals("confirmed-A", saved.getStagePayloadHash());
         assertEquals("https://example.org/resource/5/new", saved.getTargetUrl());
         assertTrue(saved.getLastError().contains("\"category\":\"REMOTE_TRANSIENT\""));
         assertTrue(saved.getLastError().contains("\"phase\":\"STAGE\""));
+
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
+        DarkReconcileWorker reconciliation = new DarkReconcileWorker();
+        ReflectionTestUtils.setField(reconciliation, "darkTrackingRepository", darkTrackingRepository);
+        ReflectionTestUtils.invokeMethod(reconciliation, "applyRemoteStatus", saved, published);
+        assertEquals("confirmed-A", saved.getStagePayloadHash());
+
+        when(darkMinterClient.stageArk(eq(saved.getArk()), any(), any())).thenReturn(published);
+        worker.prePage();
+        worker.processItem(record);
+        worker.postPage();
+        verify(darkMinterClient).stageArk(eq(saved.getArk()), any(), any());
+        assertNotEquals("confirmed-A", saved.getStagePayloadHash());
     }
 
     @Test
@@ -332,7 +404,7 @@ class DarkStageWorkerTest {
         ARKResponse stageResponse = new ARKResponse();
         stageResponse.setArk("ark:12345/update-success");
         stageResponse.setState(DarkRemoteState.DRAFT);
-        when(darkMinterClient.stageArk(eq("ark:12345/update-success"), any())).thenReturn(stageResponse);
+        when(darkMinterClient.stageArk(eq("ark:12345/update-success"), any(), any())).thenReturn(stageResponse);
 
         worker.prePage();
         worker.processItem(record);
@@ -370,14 +442,14 @@ class DarkStageWorkerTest {
         ARKResponse stageResponse = new ARKResponse();
         stageResponse.setArk("ark:12345/update-state");
         stageResponse.setState(DarkRemoteState.DRAFT);
-        when(darkMinterClient.stageArk(eq("ark:12345/update-state"), any())).thenReturn(stageResponse);
+        when(darkMinterClient.stageArk(eq("ark:12345/update-state"), any(), any())).thenReturn(stageResponse);
 
         worker.prePage();
         worker.processItem(record);
         worker.postPage();
 
         verify(metadataStore).getMetadata(any(), eq("hash-7"));
-        verify(darkMinterClient).stageArk(eq("ark:12345/update-state"), any());
+        verify(darkMinterClient).stageArk(eq("ark:12345/update-state"), any(), any());
         verify(darkTrackingRepository).save(trackingRecord);
         assertEquals(DarkTrackingState.DRAFT, trackingRecord.getState());
     }
@@ -385,14 +457,14 @@ class DarkStageWorkerTest {
     @Test
     @DisplayName("Persist and retry preparation errors on subsequent pages")
     void retriesPreparationErrors() throws Exception {
-        OAIRecord record = OAIRecord.create("oai:test:no-author", null, "hash-no-author", false);
-        when(metadataStore.getMetadata(any(), eq("hash-no-author"))).thenReturn("<metadata/>");
+        OAIRecord record = OAIRecord.create("oai:test:no-title", null, "hash-no-title", false);
+        when(metadataStore.getMetadata(any(), eq("hash-no-title"))).thenReturn("<metadata/>");
         when(darkOriginalMetadataTransformerService.transformForMinter(any(), any(), any(), any(), any()))
                 .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/no-author");
+        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/no-title");
         when(level1MetadataService.buildMinimalMetadata(any(), any(), any()))
-                .thenThrow(new IllegalArgumentException("Missing dc.creator and dc.contributor.author"));
-        when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:no-author")))
+                .thenThrow(new IllegalArgumentException("Missing dc.title"));
+        when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:no-title")))
                 .thenReturn(Optional.empty());
 
         worker.prePage();
@@ -404,7 +476,7 @@ class DarkStageWorkerTest {
 
         verify(level1MetadataService, times(2)).buildMinimalMetadata(any(), any(), any());
         verify(darkTrackingRepository, times(2)).save(any(DarkTrackingRecord.class));
-        verify(darkMinterClient, never()).reserveBatch(any(), any(), any());
+        verify(darkMinterClient, never()).reserveBatch(any(), any());
     }
 
     @Test
@@ -425,7 +497,7 @@ class DarkStageWorkerTest {
         error.setClientItemId("oai:test:batch-error");
         error.setError("Record validation failed");
         response.setErrors(List.of(error));
-        when(darkMinterClient.reserveBatch("authority-1", "12345", List.of("oai:test:batch-error")))
+        when(darkMinterClient.reserveBatch(eq("authority-1"), org.mockito.ArgumentMatchers.argThat(batch -> batch.items().size() == 1 && batch.items().get(0).oaiId().equals("oai:test:batch-error"))))
                 .thenReturn(response);
 
         worker.prePage();
@@ -433,17 +505,57 @@ class DarkStageWorkerTest {
         worker.postPage();
 
         verify(darkTrackingRepository, times(1)).save(any(DarkTrackingRecord.class));
-        verify(darkMinterClient, never()).stageArk(any(), any());
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
+    }
+
+    @Test
+    void stageHashIgnoresObjectKeyOrderAtEveryDepthButPreservesListOrder() {
+        var identifier = new LinkedHashMap<String, String>();
+        identifier.put("schema", "handle");
+        identifier.put("value", "123/456");
+        var reversedIdentifier = new LinkedHashMap<String, String>();
+        reversedIdentifier.put("value", "123/456");
+        reversedIdentifier.put("schema", "handle");
+
+        var metadata = new LinkedHashMap<String, Object>();
+        metadata.put("alternate_identifiers", List.of(identifier));
+        metadata.put("authors", List.of("Ada", "Sam"));
+        var reordered = new LinkedHashMap<String, Object>();
+        reordered.put("authors", List.of("Ada", "Sam"));
+        reordered.put("alternate_identifiers", List.of(reversedIdentifier));
+
+        String url = "https://example.org/item";
+        String hash = hashFor(metadata, url);
+        assertEquals(hash, hashFor(reordered, url));
+        reordered.put("authors", List.of("Sam", "Ada"));
+        assertNotEquals(hash, hashFor(reordered, url));
+    }
+
+    @Test
+    void stageHashUsesPublishedValuesAcrossSourceSchemas() {
+        var request = StageArkRequest.builder()
+                .target("https://example.org/item").minimalMetadata(Map.of("title", "One"))
+                .originalMetadata("<record/>").metadataSchema("xoai").metadataMediaType("application/xml").build();
+        String hash = hashFor(request);
+        ReflectionTestUtils.setField(worker, "currentSourceMetadataSchema", "other-source");
+        assertEquals(hash, hashFor(request));
+
+        request.setOriginalMetadata("<record />");
+        assertNotEquals(hash, hashFor(request));
+        request.setOriginalMetadata("<record/>");
+        request.setMetadataSchema("other-schema");
+        assertNotEquals(hash, hashFor(request));
+        request.setMetadataSchema("xoai");
+        request.setMetadataMediaType("text/xml");
+        assertNotEquals(hash, hashFor(request));
     }
 
     @Test
     @DisplayName("Stage payload hash changes when derived target changes")
     void payloadHashIncludesDerivedTarget() {
         Map<String, Object> metadata = Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026);
-        String first = ReflectionTestUtils.invokeMethod(
-                worker, "calculateStagePayloadHash", "<metadata/>", metadata, "https://example.org/one");
-        String second = ReflectionTestUtils.invokeMethod(
-                worker, "calculateStagePayloadHash", "<metadata/>", metadata, "https://example.org/two");
+        String first = hashFor(metadata, "https://example.org/one");
+        String second = hashFor(metadata, "https://example.org/two");
 
         assertNotEquals(first, second);
     }
@@ -456,7 +568,7 @@ class DarkStageWorkerTest {
                 .thenReturn("<metadata/>");
         when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/systemic");
         when(level1MetadataService.buildMinimalMetadata(any(), any(), any()))
-                .thenThrow(new IllegalArgumentException("Missing dc.creator and dc.contributor.author"));
+                .thenThrow(new IllegalArgumentException("Missing dc.title"));
         when(darkTrackingRepository.findById(any(DarkTrackingRecordId.class))).thenReturn(Optional.empty());
 
         worker.prePage();
@@ -466,9 +578,19 @@ class DarkStageWorkerTest {
         worker.postPage();
 
         assertTrue((Boolean) ReflectionTestUtils.getField(worker, "pageHaltedBySystemicError"));
-        verify(darkMinterClient, never()).reserveBatch(any(), any(), any());
-        verify(darkMinterClient, never()).stageArk(any(), any());
+        verify(darkMinterClient, never()).reserveBatch(any(), any());
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
         verify(darkTrackingRepository, times(20)).save(any(DarkTrackingRecord.class));
+    }
+
+    private String hashFor(Map<String, Object> metadata, String target) {
+        var request = StageArkRequest.builder().originalMetadata("<metadata/>").minimalMetadata(metadata)
+                .target(target).metadataSchema("dublin_core").metadataMediaType(properties.getMetadataMediaType()).build();
+        return hashFor(request);
+    }
+
+    private String hashFor(StageArkRequest request) {
+        return ReflectionTestUtils.invokeMethod(worker, "calculateStagePayloadHash", request);
     }
 
     private SnapshotMetadata mockSnapshot() {

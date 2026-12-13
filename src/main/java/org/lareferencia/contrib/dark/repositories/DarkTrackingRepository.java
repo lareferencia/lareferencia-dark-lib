@@ -15,6 +15,11 @@ import java.time.LocalDateTime;
 
 public interface DarkTrackingRepository extends JpaRepository<DarkTrackingRecord, DarkTrackingRecordId> {
 
+    // Serialize stage and reconciliation for the same NAAN through the end of the page.
+    @Query(value = "select 1 from pg_advisory_xact_lock(hashtext('dark_tracking_record'), hashtext(:naan))",
+            nativeQuery = true)
+    int lockWorkerPage(@Param("naan") String naan);
+
     interface StateCount {
         DarkTrackingState getState();
         long getCount();
@@ -30,6 +35,18 @@ public interface DarkTrackingRepository extends JpaRepository<DarkTrackingRecord
         DarkTrackingState getState();
         long getCount();
     }
+
+    // Keyset paging remains stable as completed rows leave the pending selection.
+    @Query("""
+            select r from DarkTrackingRecord r
+            where r.state = org.lareferencia.contrib.dark.domain.DarkTrackingState.ERROR
+              and r.ark is null and r.sourceNetworkId is not null and r.sourceSnapshotId is not null
+              and r.lastError like '%"code":"RESERVATION_PENDING"%'
+              and (r.id.arkNaan > :naan or (r.id.arkNaan = :naan and r.id.oaiId > :oai))
+            order by r.id.arkNaan, r.id.oaiId
+            """)
+    java.util.List<DarkTrackingRecord> pendingReservations(@Param("naan") String naan,
+            @Param("oai") String oai, Pageable limit);
 
     Optional<DarkTrackingRecord> findByArk(String ark);
 

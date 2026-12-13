@@ -3,8 +3,11 @@ package org.lareferencia.contrib.dark.client;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lareferencia.contrib.dark.services.DarkProperties;
 import org.mockito.ArgumentCaptor;
+import org.lareferencia.contrib.dark.services.DarkAttemptTracking;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -27,6 +30,31 @@ import static org.mockito.Mockito.when;
 @DisplayName("DarkMinterClient tests")
 class DarkMinterClientTest {
 
+    private static DarkAttemptTracking.Batch batch(String id) {
+        return new DarkAttemptTracking.Batch("12345", List.of(new DarkAttemptTracking.Item(id, null, null, null, null, null, null)));
+    }
+
+    static byte[] requestBody(HttpRequest request) throws Exception {
+        var subscriber = HttpResponse.BodySubscribers.ofByteArray();
+        request.bodyPublisher().orElseThrow().subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>() {
+            public void onSubscribe(java.util.concurrent.Flow.Subscription subscription) { subscriber.onSubscribe(subscription); }
+            public void onNext(java.nio.ByteBuffer item) { subscriber.onNext(List.of(item)); }
+            public void onError(Throwable error) { subscriber.onError(error); }
+            public void onComplete() { subscriber.onComplete(); }
+        });
+        return subscriber.getBody().toCompletableFuture().get();
+    }
+
+    @Test
+    void trackingFailurePreventsSendingTheMutation() {
+        var http = mock(HttpClient.class);
+        var tracking = mock(DarkAttemptTracking.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("Database unavailable")).when(tracking).markPending(any(), any());
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties(), null, tracking);
+        assertThrows(IllegalStateException.class, () -> client.reserveBatch("authority-1", batch("oai:test")));
+        org.mockito.Mockito.verifyNoInteractions(http);
+    }
+
     @Test
     void dark2SignsTheExactSentBytesAndEachSendHasANewNonce() throws Exception {
         var pair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
@@ -41,25 +69,19 @@ class DarkMinterClientTest {
         properties.getMinter().getAuthentication().setMode("dark2");
         properties.getMinter().getAuthentication().setRegistrationStatus("enabled");
         var http = mock(HttpClient.class);
-        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-                .thenAnswer(call -> mockResponse(200, "{\"results\":[],\"errors\":[]}"));
-        var client = new DarkMinterClient(http, new ObjectMapper(), properties, credentials);
-        client.reserveBatch("authority-1", "12345", List.of("oai:áñ:1"));
-        client.reserveBatch("authority-1", "12345", List.of("oai:áñ:1"));
+        var refused = mockResponse(503, "{}", Map.of(
+                "X-DARK-Error-Code", List.of("AUTHORITY_STATUS_UNAVAILABLE"), "X-DARK-Retryable", List.of("true")));
+        var accepted = mockResponse(200, "{\"results\":[],\"errors\":[]}");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(refused, accepted);
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties, credentials, mock(DarkAttemptTracking.class));
+        client.reserveBatch("authority-1", batch("oai:áñ:1"));
         ArgumentCaptor<HttpRequest> requests = ArgumentCaptor.forClass(HttpRequest.class);
         verify(http, times(2)).send(requests.capture(), any(HttpResponse.BodyHandler.class));
         var first = requests.getAllValues().get(0);
         assertEquals("authority-1", first.headers().firstValue("X-Authority-Id").orElseThrow());
         assertEquals(first.headers().firstValue("X-DARK-Authority-Id"), first.headers().firstValue("X-Authority-Id"));
         assertFalse(first.headers().firstValue("X-DARK-Nonce").equals(requests.getAllValues().get(1).headers().firstValue("X-DARK-Nonce")));
-        var subscriber = HttpResponse.BodySubscribers.ofByteArray();
-        first.bodyPublisher().orElseThrow().subscribe(new java.util.concurrent.Flow.Subscriber<java.nio.ByteBuffer>() {
-            public void onSubscribe(java.util.concurrent.Flow.Subscription subscription) { subscriber.onSubscribe(subscription); }
-            public void onNext(java.nio.ByteBuffer item) { subscriber.onNext(List.of(item)); }
-            public void onError(Throwable error) { subscriber.onError(error); }
-            public void onComplete() { subscriber.onComplete(); }
-        });
-        byte[] sent = subscriber.getBody().toCompletableFuture().get();
+        byte[] sent = requestBody(first);
         assertEquals(org.lareferencia.contrib.dark.services.DarkRequestSigner.sha256(sent), first.headers().firstValue("X-DARK-Content-SHA256").orElseThrow());
         assertTrue(new String(sent, java.nio.charset.StandardCharsets.UTF_8).contains("oai:áñ:1"));
         String canonical = String.join("\n", "DARK2", "POST", "/prefix/api/v1/arks/batch", "authority-1", keyId,
@@ -79,17 +101,86 @@ class DarkMinterClientTest {
         when(credentials.headers(any(), any(), any(), any())).thenReturn(Map.of());
         var http = mock(HttpClient.class);
         when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenThrow(new java.io.IOException("response lost"));
-        var client = new DarkMinterClient(http, new ObjectMapper(), properties, credentials);
-        assertThrows(DarkMinterClientException.class, () -> client.reserveBatch("authority-1", "12345", List.of("oai:1")));
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties, credentials, mock(DarkAttemptTracking.class));
+        assertEquals(DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, assertThrows(DarkMinterClientException.class,
+                () -> client.reserveBatch("authority-1", batch("oai:1"))).getErrorCode());
         verify(http, times(1)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
         properties.getMinter().getAuthentication().setRegistrationStatus("pending_registration");
         assertEquals("DARK_AUTHENTICATION_PAUSED", assertThrows(DarkMinterClientException.class,
-                () -> client.reserveBatch("authority-1", "12345", List.of("oai:1"))).getErrorCode());
+                () -> client.reserveBatch("authority-1", batch("oai:1"))).getErrorCode());
         verify(http, times(1)).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
         var readResponse = mockResponse(200, "{\"version\":\"v1\",\"results\":[]}");
         org.mockito.Mockito.doReturn(readResponse).when(http).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
         client.getArkStatuses(List.of("ark:12345/abc"));
         verify(credentials, times(1)).headers(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTHORITY_STATUS_UNAVAILABLE", "AUTHORIZATION_CHECK_UNAVAILABLE"})
+    void persistentAuthorityFailurePausesOnlyThatAuthoritysReservations(String code) throws Exception {
+        var config = properties();
+        config.getMinter().getAuthentication().setMode("dark2");
+        config.getMinter().getAuthentication().setRegistrationStatus("enabled");
+        config.getMinter().getRetry().setBackoffSeconds(List.of(0L, 60L));
+        var credentials = mock(org.lareferencia.contrib.dark.services.DarkCredentialService.class);
+        when(credentials.headers(any(), any(), any(), any())).thenReturn(Map.of());
+        var http = mock(HttpClient.class);
+        var refused = mockResponse(503, "{}", Map.of("X-DARK-Error-Code", List.of(code),
+                "X-DARK-Retryable", List.of("true")));
+        var success = mockResponse(200, "{\"results\":[]}");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(refused, refused, success);
+        var client = new DarkMinterClient(http, new ObjectMapper(), config, credentials, mock(DarkAttemptTracking.class));
+        var paused = assertThrows(ReservationDeferred.class, () -> client.reserveBatch("a", batch("id")));
+        var later = assertThrows(ReservationDeferred.class, () -> client.reserveBatch("a", batch("different")));
+        assertEquals(paused.getRetryAt(), later.getRetryAt());
+        client.reserveBatch("b", batch("id"));
+        verify(http, times(3)).send(any(), any());
+    }
+
+    @Test
+    void unmarkedGateway503RemainsUnknownEvenWithMatchingDetail() throws Exception {
+        var config = properties();
+        config.getMinter().getAuthentication().setMode("dark2");
+        config.getMinter().getAuthentication().setRegistrationStatus("enabled");
+        var credentials = mock(org.lareferencia.contrib.dark.services.DarkCredentialService.class);
+        var http = mock(HttpClient.class);
+        var response = mockResponse(503, "{\"detail\":\"AUTHORITY_STATUS_UNAVAILABLE\"}");
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        var client = new DarkMinterClient(http, new ObjectMapper(), config, credentials, mock(DarkAttemptTracking.class));
+        var error = assertThrows(DarkMinterClientException.class,
+                () -> client.reserveBatch("a", batch("id")));
+        assertEquals(DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, error.getErrorCode());
+        verify(http).send(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUTHORITY_STATUS_UNAVAILABLE", "AUTHORIZATION_CHECK_UNAVAILABLE"})
+    void aCodeWithoutTheRetryableHeaderDoesNotPermitResending(String code) throws Exception {
+        var http = mock(HttpClient.class);
+        var response = mockResponse(503, "{}", Map.of("X-DARK-Error-Code", List.of(code)));
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
+
+        var error = assertThrows(DarkMinterClientException.class,
+                () -> client.reserveBatch("a", batch("id")));
+        assertEquals(DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, error.getErrorCode());
+        verify(http).send(any(), any());
+    }
+
+    @Test
+    void explicitlyNonRetryableAuthorityFailureStopsWithoutResending() throws Exception {
+        var http = mock(HttpClient.class);
+        var response = mockResponse(503, "{}", Map.of(
+                "X-DARK-Error-Code", List.of("AUTHORITY_STATUS_UNAVAILABLE"),
+                "X-DARK-Retryable", List.of("false")));
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
+        var client = new DarkMinterClient(http, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
+
+        var error = assertThrows(DarkMinterClientException.class,
+                () -> client.reserveBatch("a", batch("id")));
+        assertEquals("AUTHORITY_STATUS_UNAVAILABLE", error.getErrorCode());
+        assertFalse(error.isRetryable());
+        verify(http).send(any(), any());
     }
 
     @Test
@@ -101,8 +192,8 @@ class DarkMinterClientTest {
                 """);
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
-        ReserveBatchResponse batchResponse = client.reserveBatch("authority-1", "12345", List.of("oai:1"));
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
+        ReserveBatchResponse batchResponse = client.reserveBatch("authority-1", batch("oai:1"));
 
         assertEquals(1, batchResponse.getResults().size());
         assertEquals("ark:12345/abc", batchResponse.getResults().get(0).getArk());
@@ -130,7 +221,7 @@ class DarkMinterClientTest {
                 """);
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
         ARKResponse ark = client.getArk("ark:12345/abc");
 
         assertEquals(DarkRemoteState.PUBLISHED, ark.getState());
@@ -138,20 +229,20 @@ class DarkMinterClientTest {
     }
 
     @Test
-    @DisplayName("Status batch posts canonical ARKs to the v1 endpoint")
-    void statusBatchUsesV1EndpointAndCanonicalArk() throws Exception {
+    @DisplayName("Status batch posts canonical ARKs and requests only lifecycle state")
+    void statusBatchRequestsStateAndCanonicalArk() throws Exception {
         HttpClient httpClient = mock(HttpClient.class);
         HttpResponse<String> response = mockResponse(200, """
                 {"version":"v1","results":[{"ark":"ark:12345/abc","status":{"ark":"ark:12345/abc","state":"P"}}]}
                 """);
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
         ArkStatusBatchResponse batch = client.getArkStatuses(List.of("ark:/12345/abc"));
 
         ArgumentCaptor<HttpRequest> request = ArgumentCaptor.forClass(HttpRequest.class);
         verify(httpClient).send(request.capture(), any(HttpResponse.BodyHandler.class));
-        assertEquals(URI.create("http://localhost:8001/api/v1/arks/status/batch"), request.getValue().uri());
+        assertEquals(URI.create("http://localhost:8001/api/v1/arks/status/batch?view=state"), request.getValue().uri());
         assertEquals("POST", request.getValue().method());
         assertEquals("ark:12345/abc", batch.getResults().get(0).getArk());
         assertEquals(DarkRemoteState.PUBLISHED, batch.getResults().get(0).getStatus().getState());
@@ -164,7 +255,7 @@ class DarkMinterClientTest {
         HttpResponse<String> response = mockResponse(404, "{\"detail\":\"ARK not found\"}");
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
 
         DarkMinterClientException error = assertThrows(DarkMinterClientException.class,
                 () -> client.getArk("ark:12345/missing"));
@@ -189,7 +280,7 @@ class DarkMinterClientTest {
                         "X-DARK-Retryable", List.of("true")));
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
 
         DarkMinterClientException error = assertThrows(DarkMinterClientException.class,
                 () -> client.getArk("ark:12345/pending"));
@@ -207,7 +298,7 @@ class DarkMinterClientTest {
         HttpResponse<String> response = mockResponse(500, "{\"detail\":\"Internal server error\"}");
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
 
         DarkMinterClientException error = assertThrows(DarkMinterClientException.class,
                 () -> client.getArk("ark:12345/pending"));
@@ -231,7 +322,7 @@ class DarkMinterClientTest {
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenReturn(retryableResponse, retryableResponse, successResponse);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
         ARKResponse ark = client.getArk("ark:12345/abc");
 
         assertEquals(DarkRemoteState.PUBLISHED, ark.getState());
@@ -250,7 +341,7 @@ class DarkMinterClientTest {
                         "X-DARK-Retryable", List.of("false")));
         when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenReturn(response);
 
-        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties());
+        DarkMinterClient client = new DarkMinterClient(httpClient, new ObjectMapper(), properties(), null, mock(DarkAttemptTracking.class));
 
         DarkMinterClientException error = assertThrows(DarkMinterClientException.class,
                 () -> client.getArk("ark:12345/pending"));
@@ -271,7 +362,7 @@ class DarkMinterClientTest {
 
         DarkMinterClientException error = assertThrows(
                 DarkMinterClientException.class,
-                () -> new DarkMinterClient(httpClient, new ObjectMapper(), properties).getArk("ark:12345/moved"));
+                () -> new DarkMinterClient(httpClient, new ObjectMapper(), properties, null, mock(DarkAttemptTracking.class)).getArk("ark:12345/moved"));
 
         assertEquals(302, error.getStatusCode());
     }
@@ -288,7 +379,7 @@ class DarkMinterClientTest {
 
         DarkMinterClientException error = assertThrows(
                 DarkMinterClientException.class,
-                () -> new DarkMinterClient(httpClient, new ObjectMapper(), properties).getArk("ark:12345/empty"));
+                () -> new DarkMinterClient(httpClient, new ObjectMapper(), properties, null, mock(DarkAttemptTracking.class)).getArk("ark:12345/empty"));
 
         assertEquals("EMPTY_RESPONSE", error.getErrorCode());
     }

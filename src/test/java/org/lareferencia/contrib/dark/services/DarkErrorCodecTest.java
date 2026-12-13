@@ -25,6 +25,30 @@ class DarkErrorCodecTest {
     }
 
     @Test
+    void retriesOnlyDueReservationsForTheConfiguredWriter() {
+        var properties = new DarkProperties();
+        properties.setAuthorityId("test-authority");
+        properties.getMinter().setBaseUrl("http://minter.test");
+        var deadline = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        var encoded = codec.encode("REMOTE_TRANSIENT", "RESERVATION_PENDING", "RESERVE", 503, true, "deferred",
+                java.util.Map.of("retryAt", deadline.toString(), "authority", "test-authority", "baseUrl", "http://minter.test"));
+        var pending = codec.readPendingReservation(encoded);
+        assertFalse(pending.due(deadline.minusMillis(1), properties));
+        org.junit.jupiter.api.Assertions.assertTrue(pending.due(deadline, properties));
+        properties.setAuthorityId("different");
+        assertFalse(pending.due(deadline, properties));
+        properties.setAuthorityId("test-authority");
+        properties.getMinter().setBaseUrl("http://other.test");
+        assertFalse(pending.due(deadline, properties));
+        org.junit.jupiter.api.Assertions.assertNull(codec.readPendingReservation(
+                encoded.replace("RESERVATION_PENDING", "MODIFICATION_OUTCOME_UNKNOWN")));
+        org.junit.jupiter.api.Assertions.assertNull(codec.readPendingReservation(encoded.replace(deadline.toString(), "bad")));
+        var legacy = codec.encode("REMOTE_TRANSIENT", "RESERVATION_PENDING", "RESERVE", 503, true,
+                "deferred", java.util.Map.of("retryAt", deadline.toString()));
+        org.junit.jupiter.api.Assertions.assertTrue(codec.readPendingReservation(legacy).due(deadline, properties));
+    }
+
+    @Test
     void encodesValidationErrors() throws Exception {
         JsonNode result = mapper.readTree(codec.encode(new IllegalArgumentException("Missing dc.title"), "BUILD_L1"));
 

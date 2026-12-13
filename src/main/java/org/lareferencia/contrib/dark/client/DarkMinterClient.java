@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.lareferencia.contrib.dark.services.DarkProperties;
+import org.lareferencia.contrib.dark.services.DarkAttemptTracking;
+import org.lareferencia.contrib.dark.services.DarkAttemptTracking.Batch;
 import org.lareferencia.contrib.dark.services.DarkArkIdentifier;
 import org.lareferencia.contrib.dark.services.DarkCredentialService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,7 +17,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
+import java.util.Set;
 
 /**
  * HTTP client for the new dARK minter API.
@@ -27,48 +33,62 @@ public class DarkMinterClient {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(90);
     private static final String DARK_ERROR_CODE_HEADER = "X-DARK-Error-Code";
     private static final String DARK_RETRYABLE_HEADER = "X-DARK-Retryable";
+    private static final Set<String> PRE_RESERVATION_CODES = Set.of(
+            ReservationDeferred.AUTHORITY_STATUS_UNAVAILABLE, "AUTHORIZATION_CHECK_UNAVAILABLE");
+
+    /** A reservation refusal with both dARK headers explicitly confirmed. */
+    private static class PreReservationRefusal extends DarkMinterClientException {
+        PreReservationRefusal(HttpRequest request, String code, String message, String body) {
+            super(503, request.method(), request.uri(), code, true, message, body);
+        }
+    }
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
     private final DarkProperties properties;
     private final DarkCredentialService credentials;
 
+    private final DarkAttemptTracking tracking;
+
+    private record ReservationTarget(URI uri, String authority) {}
+    // Access is serialized with credential changes and mutation sends.
+    private final Map<ReservationTarget, Instant> reservationPauses = new HashMap<>();
+
     @Autowired
-    public DarkMinterClient(DarkProperties properties, DarkCredentialService credentials) {
+    public DarkMinterClient(DarkProperties properties, DarkCredentialService credentials, DarkAttemptTracking tracking) {
         this(HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(REQUEST_TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NEVER)
-                .build(), new ObjectMapper(), properties, credentials);
+                .build(), new ObjectMapper(), properties, credentials, tracking);
     }
 
-    DarkMinterClient(HttpClient httpClient, ObjectMapper objectMapper, DarkProperties properties) {
-        this(httpClient, objectMapper, properties, null);
-    }
-
-    DarkMinterClient(HttpClient httpClient, ObjectMapper objectMapper, DarkProperties properties, DarkCredentialService credentials) {
+    DarkMinterClient(HttpClient httpClient, ObjectMapper objectMapper, DarkProperties properties,
+            DarkCredentialService credentials, DarkAttemptTracking tracking) {
+        this.tracking = java.util.Objects.requireNonNull(tracking);
         this.httpClient = httpClient;
         this.objectMapper = objectMapper;
         this.properties = properties;
         this.credentials = credentials;
     }
 
-    public ReserveBatchResponse reserveBatch(String authorityId, String naan, List<String> clientItemIds) {
+    public ReserveBatchResponse reserveBatch(String authorityId, Batch batch) {
         String normalizedAuthorityId = normalizeRequired(authorityId, "authorityId");
-        String normalizedNaan = normalizeRequired(naan, "naan");
-        ReserveBatchRequest request = ReserveBatchRequest.fromClientItemIds(normalizedAuthorityId, normalizedNaan, clientItemIds);
-        return sendModification("POST", "/api/v1/arks/batch", normalizedAuthorityId, request, ReserveBatchResponse.class);
+        var ids = batch.items().stream().map(DarkAttemptTracking.Item::oaiId).toList();
+        var request = ReserveBatchRequest.fromClientItemIds(normalizedAuthorityId, batch.naan(), ids);
+        return sendModification("POST", "/api/v1/arks/batch", normalizedAuthorityId, request, ReserveBatchResponse.class, batch);
     }
 
-    public ARKResponse stageArk(String ark, StageArkRequest request) {
+    public ARKResponse stageArk(String ark, StageArkRequest request, Batch batch) {
+        if (batch.items().size() != 1 || !java.util.Objects.equals(ark, batch.items().get(0).ark()))
+            throw new IllegalArgumentException("Stage requires one tracking record matching the ARK");
         String normalizedAuthorityId = normalizeRequired(request.getAuthorityId(), "authorityId");
         request.setAuthorityId(normalizedAuthorityId);
-        return sendModification("PUT", "/api/v1/arks/" + DarkArkIdentifier.normalize(ark), normalizedAuthorityId, request, ARKResponse.class);
+        return sendModification("PUT", "/api/v1/arks/" + DarkArkIdentifier.normalize(ark), normalizedAuthorityId, request, ARKResponse.class, batch);
     }
 
-    private <T> T sendModification(String method, String path, String authority, Object payload, Class<T> responseType) {
+    private <T> T sendModification(String method, String path, String authority, Object payload, Class<T> responseType, Batch batch) {
         synchronized (properties) {
-            var auth = properties.getMinter().getAuthentication();
             requireModificationsEnabled();
             URI uri = buildUri(path);
             byte[] body;
@@ -77,29 +97,62 @@ public class DarkMinterClient {
             HttpRequest.Builder builder = HttpRequest.newBuilder(uri).timeout(REQUEST_TIMEOUT)
                     .header("Content-Type", "application/json").header("Accept", "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofByteArray(body));
-            if ("dark2".equals(auth.getMode())) {
-                if (credentials == null) throw new DarkMinterClientException(503, "DARK_CREDENTIAL_UNAVAILABLE", false, "Signing service unavailable");
-                credentials.headers(method, uri, authority, body).forEach(builder::header);
-                // Minters with signature verification disabled use this explicit identity header.
-                builder.header("X-Authority-Id", authority);
-                // One send only. A lost response requires business reconciliation, not another signed attempt.
-                try {
-                    return sendJsonRequestOnce(builder.build(), responseType);
-                } catch (DarkMinterClientException e) {
-                    if (e.isRetryable() || "CLIENT_INTERRUPTED".equals(e.getErrorCode())
-                            || "SIGNED_REQUEST_REPLAY".equals(e.getErrorCode())) {
-                        throw new DarkMinterClientException(e.getStatusCode(), method, uri,
-                                DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, true,
-                                "Modification outcome is unknown; reconcile before resending (" + e.getErrorCode() + ")",
-                                e.getResponseBody(), e);
-                    }
-                    throw e;
-                }
+            if (method.equals("POST") && path.equals("/api/v1/arks/batch")) {
+                return sendReservation(uri, authority, body, builder, responseType, batch);
             }
-            builder.header(authHeaderName(), authority);
-            if (!"legacy".equals(auth.getMode()))
-                throw new DarkMinterClientException(503, "DARK_AUTHENTICATION_MODE_INVALID", false, "Unsupported authentication mode");
-            return sendJsonRequest(builder, responseType);
+            return sendMutationOnce(method, uri, authority, body, builder, responseType, false, batch);
+        }
+    }
+
+    private <T> T sendReservation(URI uri, String authority, byte[] body,
+            HttpRequest.Builder builder, Class<T> responseType, Batch batch) {
+        var target = new ReservationTarget(uri, authority);
+        Instant retryAt = reservationPauses.get(target);
+        if (retryAt != null && Instant.now().isBefore(retryAt)) {
+            throw new ReservationDeferred(retryAt, authority, properties.getMinter().getBaseUrl());
+        }
+        reservationPauses.remove(target);
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return sendMutationOnce("POST", uri, authority, body, builder, responseType, true, batch);
+            } catch (PreReservationRefusal e) {
+                if (attempt == 0 && properties.getMinter().getRetry().getMaxRetries() > 0) {
+                    // Keep the page transaction short. Longer waits belong to scheduled staging.
+                    Duration delay = Duration.ofSeconds(Math.min(1, retryDelay(0).toSeconds()));
+                    sleepBeforeRetry(delay, builder.build());
+                    continue;
+                }
+                retryAt = Instant.now().plusSeconds(Math.max(1, retryDelay(attempt).toSeconds()));
+                reservationPauses.put(target, retryAt);
+                throw new ReservationDeferred(retryAt, authority, properties.getMinter().getBaseUrl());
+            }
+        }
+    }
+
+    private <T> T sendMutationOnce(String method, URI uri, String authority, byte[] body,
+            HttpRequest.Builder builder, Class<T> responseType, boolean reservation, Batch batch) {
+        if ("dark2".equals(properties.getMinter().getAuthentication().getMode())) {
+            if (credentials == null) throw new DarkMinterClientException(503, "DARK_CREDENTIAL_UNAVAILABLE", false, "Signing service unavailable");
+            // Each permitted reservation retry needs a new signature and nonce.
+            credentials.headers(method, uri, authority, body).forEach(builder::setHeader);
+            builder.setHeader("X-Authority-Id", authority);
+        } else {
+            builder.setHeader(authHeaderName(), authority);
+        }
+        HttpRequest request = builder.build();
+        tracking.markPending(reservation ? "RESERVE" : "STAGE", batch);
+        try {
+            return sendJsonRequestOnce(request, responseType, reservation);
+        } catch (DarkMinterClientException e) {
+            if (reservation && e instanceof PreReservationRefusal) throw e;
+            if (e.isRetryable() || "CLIENT_INTERRUPTED".equals(e.getErrorCode())
+                    || "SIGNED_REQUEST_REPLAY".equals(e.getErrorCode())) {
+                throw new DarkMinterClientException(e.getStatusCode(), method, uri,
+                        DarkMinterClientException.MODIFICATION_OUTCOME_UNKNOWN, true,
+                        "Modification outcome is unknown; reconcile before resending (" + e.getErrorCode() + ")",
+                        e.getResponseBody(), e);
+            }
+            throw e;
         }
     }
 
@@ -122,13 +175,14 @@ public class DarkMinterClient {
                 ARKResponse.class);
     }
 
+    /** Request only lifecycle state. Older Minters return the full v1 status. */
     public ArkStatusBatchResponse getArkStatuses(List<String> arks) {
         if (arks == null || arks.isEmpty() || arks.size() > 100) {
             throw new IllegalArgumentException("dARK status batch requires between 1 and 100 ARKs");
         }
         ArkStatusBatchRequest request = ArkStatusBatchRequest.fromArks(arks);
         return sendJsonRequest(
-                HttpRequest.newBuilder(buildUri("/api/v1/arks/status/batch"))
+                HttpRequest.newBuilder(buildUri("/api/v1/arks/status/batch?view=state"))
                         .header("Content-Type", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofString(writeJson(request))),
                 ArkStatusBatchResponse.class);
@@ -141,7 +195,7 @@ public class DarkMinterClient {
 
         for (int retry = 0; retry <= maxRetries; retry++) {
             try {
-                return sendJsonRequestOnce(request, responseType);
+                return sendJsonRequestOnce(request, responseType, false);
             } catch (DarkMinterClientException e) {
                 lastException = e;
                 if (!shouldRetry(e, retry, maxRetries)) {
@@ -166,7 +220,7 @@ public class DarkMinterClient {
         throw lastException;
     }
 
-    private <T> T sendJsonRequestOnce(HttpRequest request, Class<T> responseType) {
+    private <T> T sendJsonRequestOnce(HttpRequest request, Class<T> responseType, boolean reservation) {
         logger.debug("Calling dARK minter [{} {}]", request.method(), request.uri());
 
         try {
@@ -177,10 +231,17 @@ public class DarkMinterClient {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 String errorMessage = extractErrorMessage(body);
                 String errorCode = extractErrorCode(response);
-                boolean retryable = extractRetryable(response) && !errorCode.startsWith("SIGNED_")
+                var retryableHeader = response.headers().firstValue(DARK_RETRYABLE_HEADER)
+                        .filter(value -> "true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value))
+                        .map(Boolean::parseBoolean);
+                boolean retryable = retryableHeader.orElse(response.statusCode() >= 500) && !errorCode.startsWith("SIGNED_")
                         && !errorCode.equals("AUTHORITY_MISMATCH");
                 logger.warn("dARK minter rejected request [{} {}] with status {}, errorCode={}, retryable={} and body {}",
                         request.method(), request.uri(), response.statusCode(), errorCode, retryable, body);
+                if (reservation && response.statusCode() == 503 && retryableHeader.orElse(false)
+                        && PRE_RESERVATION_CODES.contains(errorCode)) {
+                    throw new PreReservationRefusal(request, errorCode, errorMessage, body);
+                }
                 throw new DarkMinterClientException(
                         response.statusCode(),
                         request.method(),
@@ -316,10 +377,4 @@ public class DarkMinterClient {
                 .orElse(DarkMinterClientException.UNKNOWN_ERROR_CODE);
     }
 
-    private boolean extractRetryable(HttpResponse<String> response) {
-        return response.headers()
-                .firstValue(DARK_RETRYABLE_HEADER)
-                .map(value -> value.equalsIgnoreCase("true"))
-                .orElse(response.statusCode() >= 500);
-    }
 }

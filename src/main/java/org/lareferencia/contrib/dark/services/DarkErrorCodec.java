@@ -3,10 +3,12 @@ package org.lareferencia.contrib.dark.services;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.lareferencia.contrib.dark.client.DarkMinterClientException;
+import org.lareferencia.contrib.dark.client.ReservationDeferred;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.time.Instant;
 
 /**
  * Encodes the current dARK tracking error without changing the tracking schema.
@@ -42,6 +44,36 @@ public class DarkErrorCodec {
         }
 
         return encode(category, code, phase, httpStatus, retryable, error.getMessage(), Map.of());
+    }
+
+    public String pendingReservation(ReservationDeferred deferred) {
+        return encode("REMOTE_TRANSIENT", "RESERVATION_PENDING", "RESERVE", 503, true,
+                "Waiting to retry authority verification", Map.of("retryAt", deferred.getRetryAt().toString(),
+                        "authority", deferred.getAuthority(), "baseUrl", deferred.getBaseUrl()));
+    }
+
+    public record PendingReservation(Instant retryAt, String authority, String baseUrl) {
+        public boolean due(Instant now, DarkProperties properties) {
+            // Previous releases persisted only the deadline after a definite refusal.
+            boolean sameTarget = authority == null && baseUrl == null
+                    || java.util.Objects.equals(authority, properties.getAuthorityId())
+                    && java.util.Objects.equals(baseUrl, properties.getMinter().getBaseUrl());
+            return sameTarget && !now.isBefore(retryAt);
+        }
+    }
+
+    public PendingReservation readPendingReservation(String error) {
+        if (error == null || error.isBlank()) return null;
+        try {
+            var value = objectMapper.readTree(error);
+            if (value == null || !"RESERVATION_PENDING".equals(value.path("code").asText())
+                    || !"RESERVE".equals(value.path("phase").asText()) || !value.path("retryable").asBoolean()) return null;
+            var details = value.path("details");
+            return new PendingReservation(Instant.parse(details.path("retryAt").asText()),
+                    details.path("authority").asText(null), details.path("baseUrl").asText(null));
+        } catch (JsonProcessingException | java.time.format.DateTimeParseException e) {
+            return null;
+        }
     }
 
     public boolean hasUnknownOutcome(String error) {
