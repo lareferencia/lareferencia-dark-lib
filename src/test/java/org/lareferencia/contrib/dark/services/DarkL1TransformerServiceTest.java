@@ -35,7 +35,7 @@ class DarkL1TransformerServiceTest {
         });
 
         var workingMetadata = new OAIRecordMetadata("oai:1", xml);
-        assertEquals(Map.of("title", "Título"), service.transform(transformer, snapshot, record, workingMetadata, null));
+        assertEquals(Map.of("title", "Título"), service.transform(transformer, snapshot, record, workingMetadata));
         assertEquals(List.of("Título"), workingMetadata.getFieldOcurrences("dark.title"));
         assertEquals("oai:1", record.getIdentifier());
         assertTrue(new OAIRecordMetadata("oai:1", xml).getFieldOcurrences("dark.title").isEmpty());
@@ -46,61 +46,36 @@ class DarkL1TransformerServiceTest {
         var metadata = new OAIRecordMetadata("oai:1");
         metadata.addFieldOcurrence("dc.title", "Original");
         metadata.addFieldOcurrence("dark.title", " ");
-        assertThrows(IllegalArgumentException.class, () -> reader.readTransformedMetadata(metadata, null));
+        assertThrows(IllegalArgumentException.class, () -> reader.readTransformedMetadata(metadata));
         metadata.addFieldOcurrence("dark.title", "Título preparado");
-        assertEquals(Map.of("title", "Título preparado"), reader.readTransformedMetadata(metadata, null));
+        assertEquals(Map.of("title", "Título preparado"), reader.readTransformedMetadata(metadata));
     }
 
     @Test
-    void readsPrioritizedFieldsAndKeepsAdditionalBibliographicMetadata() throws Exception {
+    void serializesOnlyFinalFieldsWithoutInferringSourceValues() throws Exception {
         var metadata = new OAIRecordMetadata("oai:1");
         metadata.addFieldOcurrence("dark.title", "Atlas");
-        metadata.addFieldOcurrence("dark.author", " Ana |||0000");
-        metadata.addFieldOcurrence("dark.author", "Ana");
-        metadata.addFieldOcurrence("dark.author", "Instituto");
+        metadata.addFieldOcurrence("dark.type.literal", "article");
         metadata.addFieldOcurrence("dark.year.issued", "2018");
-        metadata.addFieldOcurrence("dark.year.issued", "2018-07-14T15:15:42.1234+0300");
-        metadata.addFieldOcurrence("dark.year.created", "2017");
-        String thesis = "http://purl.org/coar/resource_type/c_7a1f";
-        metadata.addFieldOcurrence("dark.type.declared", thesis);
-        metadata.addFieldOcurrence("dark.type.declared", "http://purl.org/coar/resource_type/c_6501");
-        metadata.addFieldOcurrence("dark.type.mapped", thesis.replace("http:", "https:"));
-        metadata.addFieldOcurrence("dark.rights", "licencia");
-        metadata.addFieldOcurrence("dc.language.iso", "spa");
-        metadata.addFieldOcurrence("dc.subject", "Geografía");
-        metadata.addFieldOcurrence("dc.identifier.uri", "https://example.org/atlas");
-        metadata.addFieldOcurrence("dc.identifier.doi", "https://doi.org/10.1234/demo");
-
-        var output = reader.readTransformedMetadata(metadata, "https://example.org/atlas");
-        assertEquals(List.of("Ana", "Instituto"), output.get("authors"));
-        assertEquals(2018, output.get("year"));
-        assertEquals(thesis, output.get("resource_type"));
-        assertEquals("licencia", output.get("rights"));
-        assertEquals("es", output.get("language"));
-        assertEquals(List.of("Geografía"), output.get("subjects"));
-        assertEquals(List.of(Map.of("schema", "doi", "value", "10.1234/demo")), output.get("alternate_identifiers"));
-        assertFalse(output.containsKey("alternate_urls"));
-    }
-
-    @Test
-    void ambiguousYearsAndTypesDoNotBlockOrInventValues() throws Exception {
-        var metadata = new OAIRecordMetadata("oai:1");
-        metadata.addFieldOcurrence("dark.title", "Atlas");
-        metadata.addFieldOcurrence("dark.year.generic", "2014");
-        metadata.addFieldOcurrence("dark.year.generic", "2019-03-18T19:40:25Z");
-        metadata.addFieldOcurrence("dark.type.declared", "http://purl.org/coar/resource_type/c_7a1f");
-        metadata.addFieldOcurrence("dark.type.declared", "http://purl.org/coar/resource_type/c_6501");
-        assertEquals(Map.of("title", "Atlas"), reader.readTransformedMetadata(metadata, null));
-
-        metadata.addFieldOcurrence("dark.type.literal", "Trabajo final");
-        assertEquals("Trabajo final", reader.readTransformedMetadata(metadata, null).get("resource_type"));
+        metadata.addFieldOcurrence("dc.language", "spa");
+        metadata.addFieldOcurrence("dc.publisher", "Press");
+        metadata.addFieldOcurrence("dc.identifier", "10.1234/atlas");
+        metadata.addFieldOcurrence("dark.rights", "openAccess");
+        assertEquals(Map.of("title", "Atlas", "rights", "openAccess"), reader.readTransformedMetadata(metadata));
+        metadata.addFieldOcurrence("dark.type", "custom");
+        metadata.addFieldOcurrence("dark.year", "2019");
+        metadata.addFieldOcurrence("dark.identifier.doi", "10.1234/demo");
+        var result = reader.readTransformedMetadata(metadata);
+        assertEquals("custom", result.get("resource_type"));
+        assertEquals(2019, result.get("year"));
+        assertEquals(List.of(Map.of("schema", "doi", "value", "10.1234/demo")), result.get("alternate_identifiers"));
     }
 
     @Test
     void distinguishesMissingProfilesFromAnUnconfiguredSelection() {
         var profiles = mock(TransformerRepository.class);
         var service = new DarkL1TransformerService(profiles, mock(ValidationService.class), reader);
-        assertNull(service.load(null));
+        assertThrows(IllegalArgumentException.class, () -> service.load(null));
         verifyNoInteractions(profiles);
         assertThrows(IllegalStateException.class, () -> service.load(40L));
     }

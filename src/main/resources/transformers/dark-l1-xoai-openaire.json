@@ -1,0 +1,1430 @@
+{
+  "format": "lareferencia-harvester-configuration",
+  "version": 1,
+  "kind": "transformer",
+  "configuration": {
+    "name": "dARK L1 XOAI-OpenAIRE",
+    "description": "Prepara título, autores, año, tipo COAR, idioma, editorial, derechos e identificadores persistentes para dARK desde XOAI-OpenAIRE.",
+    "rules": [
+      {
+        "name": "Reunir títulos, primero el principal",
+        "runOrder": 10,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameBulkTranslateRule",
+        "configuration": {
+          "translationArray": [
+            {
+              "search": "datacite.titles.title",
+              "replace": "dark.title"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Descartar títulos en blanco",
+        "runOrder": 20,
+        "className": "org.lareferencia.core.worker.validation.transformer.RemoveEmptyOccrsRule",
+        "configuration": {
+          "fieldName": "dark.title"
+        }
+      },
+      {
+        "name": "Conservar el primer título",
+        "runOrder": 30,
+        "className": "org.lareferencia.core.worker.validation.transformer.RemoveAllButFirstOccrRule",
+        "configuration": {
+          "fieldName": "dark.title"
+        }
+      },
+      {
+        "name": "Reunir autorías explícitas",
+        "runOrder": 40,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameBulkTranslateRule",
+        "configuration": {
+          "translationArray": [
+            {
+              "search": "datacite.creators.creator.creatorName",
+              "replace": "dark.author.raw"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Conservar nombres sin identificadores personales",
+        "runOrder": 45,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.author.raw",
+          "targetFieldName": "dark.author",
+          "regexSearch": "(?s)(.*?)(?:\\|\\|\\|.*)?",
+          "regexReplace": "$1",
+          "selection": "all"
+        }
+      },
+      {
+        "name": "Agrupar fechas por su significado",
+        "runOrder": 50,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameBulkTranslateRule",
+        "configuration": {
+          "translationArray": [
+            {
+              "search": "datacite.dates.date.Issued",
+              "replace": "dark.year.issued"
+            },
+            {
+              "search": "datacite.dates.date.Created",
+              "replace": "dark.year.created"
+            },
+            {
+              "search": "datacite.publicationYear",
+              "replace": "dark.year.generic"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Elegir un año inequívoco por prioridad",
+        "runOrder": 55,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.year.issued,dark.year.created,dark.year.generic,dark.year.edition,dark.year.citation",
+          "targetFieldName": "dark.year",
+          "regexSearch": "(?s)(?:(?!\\d{4}).)*?((?!0000)\\d{4})(?!\\d)(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?(?!.*\\d{4}).*",
+          "regexReplace": "$1",
+          "selection": "unique"
+        }
+      },
+      {
+        "name": "Leer URI COAR del tipo",
+        "runOrder": 61,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameConditionalTranslateRule",
+        "configuration": {
+          "sourceXPathExpression": "//*[@name='oaire']/*[@name='resourceType']/*[@name='uri' and normalize-space(.)!='']",
+          "targetFieldName": "dark.type.declared",
+          "processAllOccurrences": true
+        }
+      },
+      {
+        "name": "Recoger el tipo de recurso",
+        "runOrder": 70,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameBulkTranslateRule",
+        "configuration": {
+          "translationArray": [
+            {
+              "search": "oaire.resourceType",
+              "replace": "dark.type.literal"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Leer URI de derechos de acceso",
+        "runOrder": 81,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameConditionalTranslateRule",
+        "configuration": {
+          "sourceXPathExpression": "//*[@name='datacite']/*[@name='rights']/*[@name='rightsURI' and normalize-space(.)!='']",
+          "targetFieldName": "dark.rights.raw",
+          "processAllOccurrences": true
+        }
+      },
+      {
+        "name": "Normalizar tipos documentales a COAR",
+        "runOrder": 82,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldContentTranslateRule",
+        "configuration": {
+          "testFieldName": "dark.type.literal",
+          "writeFieldName": "dark.coar.type",
+          "replaceOccurrence": false,
+          "testValueAsPrefix": false,
+          "translationArray": [
+            {
+              "search": "article",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            },
+            {
+              "search": "journal article",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            },
+            {
+              "search": "artigo",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            },
+            {
+              "search": "artigo de periódico",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            },
+            {
+              "search": "artículo",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            },
+            {
+              "search": "info:eu-repo/semantics/article",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            },
+            {
+              "search": "book",
+              "replace": "http://purl.org/coar/resource_type/c_2f33"
+            },
+            {
+              "search": "livro",
+              "replace": "http://purl.org/coar/resource_type/c_2f33"
+            },
+            {
+              "search": "libro",
+              "replace": "http://purl.org/coar/resource_type/c_2f33"
+            },
+            {
+              "search": "info:eu-repo/semantics/book",
+              "replace": "http://purl.org/coar/resource_type/c_2f33"
+            },
+            {
+              "search": "bookPart",
+              "replace": "http://purl.org/coar/resource_type/c_3248"
+            },
+            {
+              "search": "book chapter",
+              "replace": "http://purl.org/coar/resource_type/c_3248"
+            },
+            {
+              "search": "capítulo de livro",
+              "replace": "http://purl.org/coar/resource_type/c_3248"
+            },
+            {
+              "search": "capítulo de libro",
+              "replace": "http://purl.org/coar/resource_type/c_3248"
+            },
+            {
+              "search": "info:eu-repo/semantics/bookPart",
+              "replace": "http://purl.org/coar/resource_type/c_3248"
+            },
+            {
+              "search": "bachelorThesis",
+              "replace": "http://purl.org/coar/resource_type/c_7a1f"
+            },
+            {
+              "search": "bachelor thesis",
+              "replace": "http://purl.org/coar/resource_type/c_7a1f"
+            },
+            {
+              "search": "info:eu-repo/semantics/bachelorThesis",
+              "replace": "http://purl.org/coar/resource_type/c_7a1f"
+            },
+            {
+              "search": "masterThesis",
+              "replace": "http://purl.org/coar/resource_type/c_bdcc"
+            },
+            {
+              "search": "master thesis",
+              "replace": "http://purl.org/coar/resource_type/c_bdcc"
+            },
+            {
+              "search": "dissertação",
+              "replace": "http://purl.org/coar/resource_type/c_bdcc"
+            },
+            {
+              "search": "info:eu-repo/semantics/masterThesis",
+              "replace": "http://purl.org/coar/resource_type/c_bdcc"
+            },
+            {
+              "search": "doctoralThesis",
+              "replace": "http://purl.org/coar/resource_type/c_db06"
+            },
+            {
+              "search": "doctoral thesis",
+              "replace": "http://purl.org/coar/resource_type/c_db06"
+            },
+            {
+              "search": "tese",
+              "replace": "http://purl.org/coar/resource_type/c_db06"
+            },
+            {
+              "search": "info:eu-repo/semantics/doctoralThesis",
+              "replace": "http://purl.org/coar/resource_type/c_db06"
+            },
+            {
+              "search": "conferenceObject",
+              "replace": "http://purl.org/coar/resource_type/c_c94f"
+            },
+            {
+              "search": "conference object",
+              "replace": "http://purl.org/coar/resource_type/c_c94f"
+            },
+            {
+              "search": "trabalho apresentado em evento",
+              "replace": "http://purl.org/coar/resource_type/c_c94f"
+            },
+            {
+              "search": "info:eu-repo/semantics/conferenceObject",
+              "replace": "http://purl.org/coar/resource_type/c_c94f"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Completar tipos con equivalencias locales",
+        "runOrder": 83,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldContentTranslateRule",
+        "configuration": {
+          "testFieldName": "dark.type.literal",
+          "writeFieldName": "dark.coar.local",
+          "replaceOccurrence": false,
+          "testValueAsPrefix": false,
+          "translationArray": [
+            {
+              "search": "Archivos textuales",
+              "replace": "http://purl.org/coar/resource_type/c_18cf"
+            },
+            {
+              "search": "Archivos de video",
+              "replace": "http://purl.org/coar/resource_type/c_12ce"
+            },
+            {
+              "search": "Videograbación",
+              "replace": "http://purl.org/coar/resource_type/c_12ce"
+            },
+            {
+              "search": "Video",
+              "replace": "http://purl.org/coar/resource_type/c_12ce"
+            },
+            {
+              "search": "Thesis",
+              "replace": "http://purl.org/coar/resource_type/c_46ec"
+            },
+            {
+              "search": "Image",
+              "replace": "http://purl.org/coar/resource_type/c_c513"
+            },
+            {
+              "search": "Grabación sonora",
+              "replace": "http://purl.org/coar/resource_type/c_18cc"
+            },
+            {
+              "search": "Sonido - Audio",
+              "replace": "http://purl.org/coar/resource_type/c_18cc"
+            },
+            {
+              "search": "Documento de trabajo",
+              "replace": "http://purl.org/coar/resource_type/c_8042"
+            },
+            {
+              "search": "Working Paper",
+              "replace": "http://purl.org/coar/resource_type/c_8042"
+            },
+            {
+              "search": "info:eu-repo/semantics/workingPaper",
+              "replace": "http://purl.org/coar/resource_type/c_8042"
+            },
+            {
+              "search": "Technical Report",
+              "replace": "http://purl.org/coar/resource_type/c_18gh"
+            },
+            {
+              "search": "Artigo de evento",
+              "replace": "http://purl.org/coar/resource_type/c_5794"
+            },
+            {
+              "search": "Artigo de revista",
+              "replace": "http://purl.org/coar/resource_type/c_6501"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Reunir conceptos COAR declarados",
+        "runOrder": 84,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.type.declared,dark.type.literal",
+          "targetFieldName": "dark.concept",
+          "regexSearch": "https?://purl\\.org/coar/resource_type/(c_[a-zA-Z0-9]+|[A-Z0-9]{4}-[A-Z0-9]{4})",
+          "regexReplace": "http://purl.org/coar/resource_type/$1",
+          "selection": "all"
+        }
+      },
+      {
+        "name": "Preferir el tipo declarado y completar por equivalencia",
+        "runOrder": 85,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.concept,dark.type.mapped,dark.coar.type,dark.coar.local",
+          "targetFieldName": "dark.type",
+          "regexSearch": "https?://purl\\.org/coar/resource_type/(c_[a-zA-Z0-9]+|[A-Z0-9]{4}-[A-Z0-9]{4})",
+          "regexReplace": "http://purl.org/coar/resource_type/$1",
+          "selection": "unique"
+        }
+      },
+      {
+        "name": "Desambiguar los conceptos declarados por equivalencia",
+        "runOrder": 86,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.type.mapped,dark.coar.type",
+          "targetFieldName": "dark.type",
+          "regexSearch": "https?://purl\\.org/coar/resource_type/(c_[a-zA-Z0-9]+|[A-Z0-9]{4}-[A-Z0-9]{4})",
+          "regexReplace": "http://purl.org/coar/resource_type/$1",
+          "selection": "unique",
+          "allowedField": "dark.concept"
+        }
+      },
+      {
+        "name": "Recoger derechos e identificadores",
+        "runOrder": 90,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameBulkTranslateRule",
+        "configuration": {
+          "translationArray": [
+            {
+              "search": "datacite.rights",
+              "replace": "dark.rights.raw"
+            },
+            {
+              "search": "datacite.identifier",
+              "replace": "dc.identifier"
+            },
+            {
+              "search": "datacite.alternateIdentifiers.alternateIdentifier",
+              "replace": "dc.identifier"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Normalizar derechos de acceso a COAR",
+        "runOrder": 100,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldContentTranslateRule",
+        "configuration": {
+          "testFieldName": "dark.rights.raw",
+          "writeFieldName": "dark.coar.rights",
+          "replaceOccurrence": false,
+          "testValueAsPrefix": false,
+          "translationArray": [
+            {
+              "search": "openAccess",
+              "replace": "http://purl.org/coar/access_right/c_abf2"
+            },
+            {
+              "search": "open access",
+              "replace": "http://purl.org/coar/access_right/c_abf2"
+            },
+            {
+              "search": "acesso aberto",
+              "replace": "http://purl.org/coar/access_right/c_abf2"
+            },
+            {
+              "search": "acceso abierto",
+              "replace": "http://purl.org/coar/access_right/c_abf2"
+            },
+            {
+              "search": "abierto (texto completo)",
+              "replace": "http://purl.org/coar/access_right/c_abf2"
+            },
+            {
+              "search": "info:eu-repo/semantics/openAccess",
+              "replace": "http://purl.org/coar/access_right/c_abf2"
+            },
+            {
+              "search": "restrictedAccess",
+              "replace": "http://purl.org/coar/access_right/c_16ec"
+            },
+            {
+              "search": "restricted access",
+              "replace": "http://purl.org/coar/access_right/c_16ec"
+            },
+            {
+              "search": "acesso restrito",
+              "replace": "http://purl.org/coar/access_right/c_16ec"
+            },
+            {
+              "search": "acceso restringido",
+              "replace": "http://purl.org/coar/access_right/c_16ec"
+            },
+            {
+              "search": "info:eu-repo/semantics/restrictedAccess",
+              "replace": "http://purl.org/coar/access_right/c_16ec"
+            },
+            {
+              "search": "embargoedAccess",
+              "replace": "http://purl.org/coar/access_right/c_f1cf"
+            },
+            {
+              "search": "embargoed access",
+              "replace": "http://purl.org/coar/access_right/c_f1cf"
+            },
+            {
+              "search": "info:eu-repo/semantics/embargoedAccess",
+              "replace": "http://purl.org/coar/access_right/c_f1cf"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Preferir derechos de acceso COAR",
+        "runOrder": 101,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.rights.raw,dark.coar.rights",
+          "targetFieldName": "dark.rights",
+          "regexSearch": "https?://purl\\.org/coar/access_right/(c_[a-zA-Z0-9]+|[A-Z0-9]{4}-[A-Z0-9]{4})",
+          "regexReplace": "http://purl.org/coar/access_right/$1",
+          "selection": "first"
+        }
+      },
+      {
+        "name": "Conservar otros derechos disponibles",
+        "runOrder": 102,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.rights.raw",
+          "targetFieldName": "dark.rights",
+          "regexSearch": "(?s).+",
+          "regexReplace": "$0",
+          "selection": "first"
+        }
+      },
+      {
+        "name": "Recoger idioma, editorial e identificadores",
+        "runOrder": 130,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldNameBulkTranslateRule",
+        "configuration": {
+          "translationArray": [
+            {
+              "search": "dc.language",
+              "replace": "dark.language.raw"
+            },
+            {
+              "search": "dc.language.*",
+              "replace": "dark.language.raw"
+            },
+            {
+              "search": "dc.publisher",
+              "replace": "dark.publisher.raw"
+            },
+            {
+              "search": "dc.publisher.*",
+              "replace": "dark.publisher.raw"
+            },
+            {
+              "search": "dc.identifier",
+              "replace": "dark.identifier.raw"
+            },
+            {
+              "search": "dc.identifier.*",
+              "replace": "dark.identifier.raw"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Seleccionar editorial",
+        "runOrder": 131,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.publisher.raw",
+          "targetFieldName": "dark.publisher",
+          "regexSearch": "(?s).+",
+          "regexReplace": "$0",
+          "selection": "first"
+        }
+      },
+      {
+        "name": "Extraer idioma principal",
+        "runOrder": 132,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.language.raw",
+          "targetFieldName": "dark.language.primary",
+          "regexSearch": "([^-_]+)(?:[-_].*)?",
+          "regexReplace": "$1",
+          "selection": "first",
+          "lowercase": true
+        }
+      },
+      {
+        "name": "Normalizar códigos ISO 639 de tres letras",
+        "runOrder": 133,
+        "className": "org.lareferencia.core.worker.validation.transformer.FieldContentTranslateRule",
+        "configuration": {
+          "testFieldName": "dark.language.primary",
+          "writeFieldName": "dark.language",
+          "replaceOccurrence": false,
+          "testValueAsPrefix": false,
+          "translationArray": [
+            {
+              "search": "aar",
+              "replace": "aa"
+            },
+            {
+              "search": "abk",
+              "replace": "ab"
+            },
+            {
+              "search": "afr",
+              "replace": "af"
+            },
+            {
+              "search": "aka",
+              "replace": "ak"
+            },
+            {
+              "search": "amh",
+              "replace": "am"
+            },
+            {
+              "search": "ara",
+              "replace": "ar"
+            },
+            {
+              "search": "arg",
+              "replace": "an"
+            },
+            {
+              "search": "asm",
+              "replace": "as"
+            },
+            {
+              "search": "ava",
+              "replace": "av"
+            },
+            {
+              "search": "ave",
+              "replace": "ae"
+            },
+            {
+              "search": "aym",
+              "replace": "ay"
+            },
+            {
+              "search": "aze",
+              "replace": "az"
+            },
+            {
+              "search": "bak",
+              "replace": "ba"
+            },
+            {
+              "search": "bam",
+              "replace": "bm"
+            },
+            {
+              "search": "bel",
+              "replace": "be"
+            },
+            {
+              "search": "ben",
+              "replace": "bn"
+            },
+            {
+              "search": "bih",
+              "replace": "bh"
+            },
+            {
+              "search": "bis",
+              "replace": "bi"
+            },
+            {
+              "search": "bod",
+              "replace": "bo"
+            },
+            {
+              "search": "bos",
+              "replace": "bs"
+            },
+            {
+              "search": "bre",
+              "replace": "br"
+            },
+            {
+              "search": "bul",
+              "replace": "bg"
+            },
+            {
+              "search": "cat",
+              "replace": "ca"
+            },
+            {
+              "search": "ces",
+              "replace": "cs"
+            },
+            {
+              "search": "cha",
+              "replace": "ch"
+            },
+            {
+              "search": "che",
+              "replace": "ce"
+            },
+            {
+              "search": "chu",
+              "replace": "cu"
+            },
+            {
+              "search": "chv",
+              "replace": "cv"
+            },
+            {
+              "search": "cor",
+              "replace": "kw"
+            },
+            {
+              "search": "cos",
+              "replace": "co"
+            },
+            {
+              "search": "cre",
+              "replace": "cr"
+            },
+            {
+              "search": "cym",
+              "replace": "cy"
+            },
+            {
+              "search": "dan",
+              "replace": "da"
+            },
+            {
+              "search": "deu",
+              "replace": "de"
+            },
+            {
+              "search": "div",
+              "replace": "dv"
+            },
+            {
+              "search": "dzo",
+              "replace": "dz"
+            },
+            {
+              "search": "ell",
+              "replace": "el"
+            },
+            {
+              "search": "eng",
+              "replace": "en"
+            },
+            {
+              "search": "epo",
+              "replace": "eo"
+            },
+            {
+              "search": "est",
+              "replace": "et"
+            },
+            {
+              "search": "eus",
+              "replace": "eu"
+            },
+            {
+              "search": "ewe",
+              "replace": "ee"
+            },
+            {
+              "search": "fao",
+              "replace": "fo"
+            },
+            {
+              "search": "fas",
+              "replace": "fa"
+            },
+            {
+              "search": "fij",
+              "replace": "fj"
+            },
+            {
+              "search": "fin",
+              "replace": "fi"
+            },
+            {
+              "search": "fra",
+              "replace": "fr"
+            },
+            {
+              "search": "fry",
+              "replace": "fy"
+            },
+            {
+              "search": "ful",
+              "replace": "ff"
+            },
+            {
+              "search": "gla",
+              "replace": "gd"
+            },
+            {
+              "search": "gle",
+              "replace": "ga"
+            },
+            {
+              "search": "glg",
+              "replace": "gl"
+            },
+            {
+              "search": "glv",
+              "replace": "gv"
+            },
+            {
+              "search": "grn",
+              "replace": "gn"
+            },
+            {
+              "search": "guj",
+              "replace": "gu"
+            },
+            {
+              "search": "hat",
+              "replace": "ht"
+            },
+            {
+              "search": "hau",
+              "replace": "ha"
+            },
+            {
+              "search": "heb",
+              "replace": "he"
+            },
+            {
+              "search": "her",
+              "replace": "hz"
+            },
+            {
+              "search": "hin",
+              "replace": "hi"
+            },
+            {
+              "search": "hmo",
+              "replace": "ho"
+            },
+            {
+              "search": "hrv",
+              "replace": "hr"
+            },
+            {
+              "search": "hun",
+              "replace": "hu"
+            },
+            {
+              "search": "hye",
+              "replace": "hy"
+            },
+            {
+              "search": "ibo",
+              "replace": "ig"
+            },
+            {
+              "search": "ido",
+              "replace": "io"
+            },
+            {
+              "search": "iii",
+              "replace": "ii"
+            },
+            {
+              "search": "iku",
+              "replace": "iu"
+            },
+            {
+              "search": "ile",
+              "replace": "ie"
+            },
+            {
+              "search": "ina",
+              "replace": "ia"
+            },
+            {
+              "search": "ind",
+              "replace": "id"
+            },
+            {
+              "search": "ipk",
+              "replace": "ik"
+            },
+            {
+              "search": "isl",
+              "replace": "is"
+            },
+            {
+              "search": "ita",
+              "replace": "it"
+            },
+            {
+              "search": "jav",
+              "replace": "jv"
+            },
+            {
+              "search": "jpn",
+              "replace": "ja"
+            },
+            {
+              "search": "kal",
+              "replace": "kl"
+            },
+            {
+              "search": "kan",
+              "replace": "kn"
+            },
+            {
+              "search": "kas",
+              "replace": "ks"
+            },
+            {
+              "search": "kat",
+              "replace": "ka"
+            },
+            {
+              "search": "kau",
+              "replace": "kr"
+            },
+            {
+              "search": "kaz",
+              "replace": "kk"
+            },
+            {
+              "search": "khm",
+              "replace": "km"
+            },
+            {
+              "search": "kik",
+              "replace": "ki"
+            },
+            {
+              "search": "kin",
+              "replace": "rw"
+            },
+            {
+              "search": "kir",
+              "replace": "ky"
+            },
+            {
+              "search": "kom",
+              "replace": "kv"
+            },
+            {
+              "search": "kon",
+              "replace": "kg"
+            },
+            {
+              "search": "kor",
+              "replace": "ko"
+            },
+            {
+              "search": "kua",
+              "replace": "kj"
+            },
+            {
+              "search": "kur",
+              "replace": "ku"
+            },
+            {
+              "search": "lao",
+              "replace": "lo"
+            },
+            {
+              "search": "lat",
+              "replace": "la"
+            },
+            {
+              "search": "lav",
+              "replace": "lv"
+            },
+            {
+              "search": "lim",
+              "replace": "li"
+            },
+            {
+              "search": "lin",
+              "replace": "ln"
+            },
+            {
+              "search": "lit",
+              "replace": "lt"
+            },
+            {
+              "search": "ltz",
+              "replace": "lb"
+            },
+            {
+              "search": "lub",
+              "replace": "lu"
+            },
+            {
+              "search": "lug",
+              "replace": "lg"
+            },
+            {
+              "search": "mah",
+              "replace": "mh"
+            },
+            {
+              "search": "mal",
+              "replace": "ml"
+            },
+            {
+              "search": "mar",
+              "replace": "mr"
+            },
+            {
+              "search": "mkd",
+              "replace": "mk"
+            },
+            {
+              "search": "mlg",
+              "replace": "mg"
+            },
+            {
+              "search": "mlt",
+              "replace": "mt"
+            },
+            {
+              "search": "mol",
+              "replace": "mo"
+            },
+            {
+              "search": "mon",
+              "replace": "mn"
+            },
+            {
+              "search": "mri",
+              "replace": "mi"
+            },
+            {
+              "search": "msa",
+              "replace": "ms"
+            },
+            {
+              "search": "mya",
+              "replace": "my"
+            },
+            {
+              "search": "nau",
+              "replace": "na"
+            },
+            {
+              "search": "nav",
+              "replace": "nv"
+            },
+            {
+              "search": "nbl",
+              "replace": "nr"
+            },
+            {
+              "search": "nde",
+              "replace": "nd"
+            },
+            {
+              "search": "ndo",
+              "replace": "ng"
+            },
+            {
+              "search": "nep",
+              "replace": "ne"
+            },
+            {
+              "search": "nld",
+              "replace": "nl"
+            },
+            {
+              "search": "nno",
+              "replace": "nn"
+            },
+            {
+              "search": "nob",
+              "replace": "nb"
+            },
+            {
+              "search": "nor",
+              "replace": "no"
+            },
+            {
+              "search": "nya",
+              "replace": "ny"
+            },
+            {
+              "search": "oci",
+              "replace": "oc"
+            },
+            {
+              "search": "oji",
+              "replace": "oj"
+            },
+            {
+              "search": "ori",
+              "replace": "or"
+            },
+            {
+              "search": "orm",
+              "replace": "om"
+            },
+            {
+              "search": "oss",
+              "replace": "os"
+            },
+            {
+              "search": "pan",
+              "replace": "pa"
+            },
+            {
+              "search": "pli",
+              "replace": "pi"
+            },
+            {
+              "search": "pol",
+              "replace": "pl"
+            },
+            {
+              "search": "por",
+              "replace": "pt"
+            },
+            {
+              "search": "pus",
+              "replace": "ps"
+            },
+            {
+              "search": "que",
+              "replace": "qu"
+            },
+            {
+              "search": "roh",
+              "replace": "rm"
+            },
+            {
+              "search": "ron",
+              "replace": "ro"
+            },
+            {
+              "search": "run",
+              "replace": "rn"
+            },
+            {
+              "search": "rus",
+              "replace": "ru"
+            },
+            {
+              "search": "sag",
+              "replace": "sg"
+            },
+            {
+              "search": "san",
+              "replace": "sa"
+            },
+            {
+              "search": "sin",
+              "replace": "si"
+            },
+            {
+              "search": "slk",
+              "replace": "sk"
+            },
+            {
+              "search": "slv",
+              "replace": "sl"
+            },
+            {
+              "search": "sme",
+              "replace": "se"
+            },
+            {
+              "search": "smo",
+              "replace": "sm"
+            },
+            {
+              "search": "sna",
+              "replace": "sn"
+            },
+            {
+              "search": "snd",
+              "replace": "sd"
+            },
+            {
+              "search": "som",
+              "replace": "so"
+            },
+            {
+              "search": "sot",
+              "replace": "st"
+            },
+            {
+              "search": "spa",
+              "replace": "es"
+            },
+            {
+              "search": "sqi",
+              "replace": "sq"
+            },
+            {
+              "search": "srd",
+              "replace": "sc"
+            },
+            {
+              "search": "srp",
+              "replace": "sr"
+            },
+            {
+              "search": "ssw",
+              "replace": "ss"
+            },
+            {
+              "search": "sun",
+              "replace": "su"
+            },
+            {
+              "search": "swa",
+              "replace": "sw"
+            },
+            {
+              "search": "swe",
+              "replace": "sv"
+            },
+            {
+              "search": "tah",
+              "replace": "ty"
+            },
+            {
+              "search": "tam",
+              "replace": "ta"
+            },
+            {
+              "search": "tat",
+              "replace": "tt"
+            },
+            {
+              "search": "tel",
+              "replace": "te"
+            },
+            {
+              "search": "tgk",
+              "replace": "tg"
+            },
+            {
+              "search": "tgl",
+              "replace": "tl"
+            },
+            {
+              "search": "tha",
+              "replace": "th"
+            },
+            {
+              "search": "tir",
+              "replace": "ti"
+            },
+            {
+              "search": "ton",
+              "replace": "to"
+            },
+            {
+              "search": "tsn",
+              "replace": "tn"
+            },
+            {
+              "search": "tso",
+              "replace": "ts"
+            },
+            {
+              "search": "tuk",
+              "replace": "tk"
+            },
+            {
+              "search": "tur",
+              "replace": "tr"
+            },
+            {
+              "search": "twi",
+              "replace": "tw"
+            },
+            {
+              "search": "uig",
+              "replace": "ug"
+            },
+            {
+              "search": "ukr",
+              "replace": "uk"
+            },
+            {
+              "search": "urd",
+              "replace": "ur"
+            },
+            {
+              "search": "uzb",
+              "replace": "uz"
+            },
+            {
+              "search": "ven",
+              "replace": "ve"
+            },
+            {
+              "search": "vie",
+              "replace": "vi"
+            },
+            {
+              "search": "vol",
+              "replace": "vo"
+            },
+            {
+              "search": "wln",
+              "replace": "wa"
+            },
+            {
+              "search": "wol",
+              "replace": "wo"
+            },
+            {
+              "search": "xho",
+              "replace": "xh"
+            },
+            {
+              "search": "yid",
+              "replace": "yi"
+            },
+            {
+              "search": "yor",
+              "replace": "yo"
+            },
+            {
+              "search": "zha",
+              "replace": "za"
+            },
+            {
+              "search": "zho",
+              "replace": "zh"
+            },
+            {
+              "search": "zul",
+              "replace": "zu"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Conservar idioma sin equivalencia",
+        "runOrder": 134,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.language.primary",
+          "targetFieldName": "dark.language",
+          "regexSearch": "(?s).+",
+          "regexReplace": "$0",
+          "selection": "first"
+        }
+      },
+      {
+        "name": "Extraer identificadores DOI",
+        "runOrder": 140,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.identifier.doi",
+          "regexSearch": "(?i)(?:https?://(?:dx\\.)?doi\\.org/|doi:\\s*)?(10\\.\\d{4,9}/\\S+?)[.,;]*",
+          "regexReplace": "$1",
+          "selection": "all"
+        }
+      },
+      {
+        "name": "Extraer identificadores Handle",
+        "runOrder": 141,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.identifier.handle",
+          "regexSearch": "(?i)(?:https?://(?:(?:hdl\\.)?handle\\.net/|[^/]+/handle/)|hdl:\\s*)([^/\\s]+/\\S+?)[.,;]*",
+          "regexReplace": "hdl:$1",
+          "selection": "all"
+        }
+      },
+      {
+        "name": "Extraer identificadores ARK",
+        "runOrder": 142,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.identifier.ark",
+          "regexSearch": "(?i)ark:(/?[0-9]+/\\S+)",
+          "regexReplace": "ark:$1",
+          "selection": "all"
+        }
+      },
+      {
+        "name": "Extraer identificadores URN",
+        "runOrder": 143,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.identifier.urn",
+          "regexSearch": "(?i)urn:([a-z0-9-]+:\\S+)",
+          "regexReplace": "urn:$1",
+          "selection": "all"
+        }
+      },
+      {
+        "name": "Página institucional",
+        "runOrder": 150,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.target",
+          "regexSearch": "(?i)https?://(?!(?:dx\\.)?doi\\.org/|(?:hdl\\.)?handle\\.net/)[^/?#]+/(?:[^?#]*/)?(?:handle/|items/|article/view/|id/eprint/|record/).*",
+          "regexReplace": "$0",
+          "selection": "first",
+          "urlFilter": "http",
+          "tagField": "dark.targetSource",
+          "tagValue": "LANDING_PAGE"
+        }
+      },
+      {
+        "name": "Dominio del servidor de origen",
+        "runOrder": 151,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.target",
+          "regexSearch": "(?i)https?://(?!(?:dx\\.)?doi\\.org/|(?:hdl\\.)?handle\\.net/).+",
+          "regexReplace": "$0",
+          "selection": "first",
+          "urlFilter": "origin",
+          "tagField": "dark.targetSource",
+          "tagValue": "OAI_HOST"
+        }
+      },
+      {
+        "name": "Resolutor Handle",
+        "runOrder": 152,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.target",
+          "regexSearch": "(?i)https?://(?:hdl\\.)?handle\\.net/.*",
+          "regexReplace": "$0",
+          "selection": "first",
+          "urlFilter": "http",
+          "tagField": "dark.targetSource",
+          "tagValue": "HANDLE"
+        }
+      },
+      {
+        "name": "Resolutor DOI",
+        "runOrder": 153,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.target",
+          "regexSearch": "(?i)https?://(?:dx\\.)?doi\\.org/.*",
+          "regexReplace": "$0",
+          "selection": "first",
+          "urlFilter": "http",
+          "tagField": "dark.targetSource",
+          "tagValue": "DOI"
+        }
+      },
+      {
+        "name": "Primera URL disponible",
+        "runOrder": 154,
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
+        "configuration": {
+          "sourceFieldName": "dark.identifier.raw",
+          "targetFieldName": "dark.target",
+          "regexSearch": "(?i)https?://.+",
+          "regexReplace": "$0",
+          "selection": "first",
+          "urlFilter": "http",
+          "tagField": "dark.targetSource",
+          "tagValue": "OTHER"
+        }
+      }
+    ]
+  }
+}

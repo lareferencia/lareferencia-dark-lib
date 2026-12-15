@@ -35,6 +35,30 @@ class DarkL1TransformerConfigurationTest {
         ReflectionTestUtils.setField(service, "entityManager", em);
     }
 
+    @Test void resolvesStoredFormatsAndProtectsAssignedProfiles() {
+        ObjectNode config = (ObjectNode) service.defaults();
+        ObjectNode stage = (ObjectNode) config.path("stage");
+        stage.put("l1TransformerId", 7);
+        var profiles = stage.putObject("l1TransformersBySchema").put("xoai", 8).put("xoai_openaire", 9);
+        when(em.find(eq(Transformer.class), anyLong(), eq(LockModeType.PESSIMISTIC_READ))).thenReturn(new Transformer());
+        stage.put("metadataSchema", "dublin_core"); // Obsolete setting from older installations.
+        assertFalse(service.replace(config, "admin").path("stage").has("metadataSchema"));
+        assertFalse(service.get().path("stage").has("metadataSchema"));
+        assertEquals(8L, properties.resolveL1Transformer("xoai"));
+        assertEquals(9L, properties.resolveL1Transformer("xoai_openaire"));
+        assertEquals(7L, properties.resolveL1Transformer("other"));
+        assertTrue(service.isL1TransformerSelected(9L));
+        profiles.put("xoai", -1);
+        assertThrows(IllegalArgumentException.class, () -> service.replace(config, "admin"));
+        stage.remove("l1TransformersBySchema");
+        service.replace(config, "admin");
+        assertEquals(8L, properties.resolveL1Transformer("xoai"));
+        stage.putObject("l1TransformersBySchema");
+        service.replace(config, "admin");
+        assertFalse(service.isL1TransformerSelected(9L));
+        assertEquals(7L, properties.resolveL1Transformer("xoai"));
+    }
+
     @Test void oldConfigurationSelectionRestartAndExplicitReset() {
         ObjectNode config = (ObjectNode) service.defaults();
         ObjectNode stage = (ObjectNode) config.path("stage");

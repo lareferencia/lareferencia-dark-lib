@@ -8,8 +8,9 @@ Provides integration with the dARK v1 service for reserving ARKs, staging Level 
 and original metadata, reconciling remote state, and publishing confirmed ARKs
 into harvested records.
 
-Level 1 authors are read from `dc.creator`, with `dc.contributor.author` as a
-fallback. Values formatted as `Name|||ORCID` are sent as `Name`.
+The bundled templates prepare Level 1 metadata from a copy of the stored XML.
+Only the title is required among the bibliographic fields. Custom profiles
+control author selection and formatting.
 
 ### Añadir el ARK publicado al XML cosechado
 
@@ -19,21 +20,47 @@ La regla consulta `dark_tracking_record` por el atributo `ark_naan` de la red y 
 
 ### Elegir el transformador L1
 
-Si no eliges un transformador L1, el cosechador usa el mapeo integrado. Solo exige un título con contenido para previsualizar y enviar el L1. Incluye los autores y el año cuando puede extraerlos del registro.
+Cuando no hay un perfil seleccionado, dARK ejecuta la plantilla incluida para el formato almacenado de la red. Usa [dARK L1 XOAI](src/main/resources/transformers/dark-l1-base-v1.json) para `xoai` y [dARK L1 XOAI-OpenAIRE](src/main/resources/transformers/dark-l1-xoai-openaire.json) para `xoai_openaire`. Ambos formatos usan el mismo motor que los perfiles importados.
 
-Para personalizar el mapeo, importa [dARK L1 · Base v1](src/main/resources/transformers/dark-l1-base-v1.json) desde **Transformadores** en el admin. Abre **Identificadores dARK → Configuración del minter**, pulsa **Editar**, elige el **Transformador L1** y guarda. También puedes clonar la plantilla y ajustar las reglas a los metadatos de tu instalación.
+Para personalizar una plantilla, impórtala desde **Transformadores** y asígnala en **Identificadores dARK → Configuración**. Tiene prioridad el perfil del formato, luego la selección general y finalmente la plantilla incluida. La evaluación permite probar otro perfil sin guardar cambios. Los perfiles se guardan por ID y se pueden renombrar.
 
-La vista previa y el envío aplican las mismas reglas a una copia XOAI del registro de origen. El XML L2 y el identificador de seguimiento se conservan. El perfil base recoge título, autorías explícitas, fechas, tipo y derechos. El único campo bibliográfico obligatorio del perfil es un título con contenido. Las fechas se evalúan por orden de publicación, creación y fecha genérica. Si el grupo elegido contiene años distintos, se omite el año. El tipo admite una URI COAR, una equivalencia conocida o un literal local.
+dARK envía en L2 el XML original del registro sin convertirlo. El campo `metadata_schema` indica el esquema de almacenamiento configurado en la red. Las reglas L1 trabajan sobre una copia del XML. Las instalaciones anteriores pueden conservar el ajuste `dark.metadata.schema`, que ya no tiene efecto.
 
-Las reglas de un transformador elegido deben escribir el título en `dark.title`. Para personalizar la plantilla, las autorías van en `dark.author` y los derechos en `dark.rights`. Las reglas de fecha agrupan los valores en `dark.year.issued`, `dark.year.created` y `dark.year.generic`. Las de tipo usan `dark.type.declared` para un concepto COAR de origen, `dark.type.mapped` para una equivalencia del diccionario y `dark.type.literal` para el texto del repositorio.
+### Salida del transformador
+
+Los perfiles guardados antes de este cambio conservan sus reglas. Antes de volver a enviar, verifica que produzcan los campos finales indicados abajo. Si utilizan únicamente campos intermedios como `dark.year.issued` o `dark.type.literal`, importa las nuevas plantillas y adapta las reglas locales, o selecciona la plantilla predeterminada. Se descartan los valores del grupo `dark` que ya existan en el XML de entrada.
+
+| Salida | Contenido |
+| --- | --- |
+| `dark.title` | Título obligatorio |
+| `dark.author` | Una ocurrencia por autor |
+| `dark.year` | Año de cuatro dígitos |
+| `dark.type` | URI del tipo documental COAR |
+| `dark.language` | Código de idioma |
+| `dark.publisher` | Editorial |
+| `dark.rights` | Derechos, preferentemente URI de acceso COAR |
+| `dark.identifier.doi`, `dark.identifier.handle`, `dark.identifier.ark`, `dark.identifier.urn` | Identificadores alternativos por esquema |
+| `dark.target` | URL de destino, fuera de los ocho campos bibliográficos |
+
+La regla **Seleccionar valores por prioridad** recorre los campos separados por comas hasta encontrar valores válidos. Solo escribe en un destino vacío. Las plantillas dan prioridad a la fecha de publicación, luego a la de creación y después a la genérica. XOAI también admite el año de edición y el año entre paréntesis en una cita. Los años contradictorios del grupo elegido se omiten. Las fechas administrativas y los derechos no determinan el año de publicación.
+
+Las reglas de equivalencia de tipos, derechos e idiomas se editan en cada plantilla. Los tipos locales completan las equivalencias comunes. Se conserva el tipo COAR declarado si es inequívoco. Las reglas de idioma convierten los códigos de tres letras cuando hay una equivalencia de dos letras.
 
 La petición al minter también requiere autoridad, URL de destino y XML L2. Para publicar un L1 sin autor o año, el minter y el resolver de destino deben admitir esos campos ausentes. La vista previa puede comprobarse antes de habilitar la publicación en ese destino.
 
+### Selección de la URL de destino
+
+El perfil L1 puede escribir una o más URL en `dark.target`. Se utiliza la primera URL HTTP o HTTPS válida con host. Cuando un perfil personalizado no produce una URL válida, la plantilla del formato recupera el destino en otra copia del XML original.
+
+Si falta un destino válido, la vista previa, la evaluación y el envío recuperan las URL originales de `dc.identifier` y sus calificadores o de los identificadores DataCite de OpenAIRE, incluso si las reglas movieron esos campos. Se priorizan las rutas de registro (`/handle/`, `/items/`, `/article/view/`, `/id/eprint/`, `/record/`), luego el host de la fuente OAI, los resolutores Handle, DOI y finalmente cualquier otra URL HTTP o HTTPS. En cada grupo gana la primera coincidencia. La ruta es una heurística y puede corresponder a otro dominio. La selección se realiza localmente, sin consultar los enlaces.
+
+La evaluación cuenta un criterio por registro apto. Los registros sin destino se incluyen en los motivos de fallo. Un cambio de destino puede producir una actualización en el próximo envío.
+
 ### Evaluar una colección antes del minting
 
-En **Identificadores dARK → Evaluación de colecciones**, elige una red para ver su última cosecha terminada y el número de registros activos. Puedes probar el mapeo integrado o elegir un transformador distinto del guardado en **Configuración**. La evaluación usa la preparación del envío sobre el catálogo completo, incluidos registros sin seguimiento. Se ejecuta en segundo plano y no reserva ARKs ni modifica la configuración.
+En **Identificadores dARK → Evaluación de colecciones**, elige una red para ver su última cosecha terminada y el número de registros activos. Puedes probar la plantilla predeterminada del formato o elegir un transformador distinto del guardado en **Configuración**. La evaluación usa la preparación del envío sobre el catálogo completo, incluidos registros sin seguimiento. Se ejecuta en segundo plano y no reserva ARKs ni modifica la configuración.
 
-El resultado incluye el porcentaje preparable, el primer motivo de fallo de cada registro y hasta cinco identificadores OAI por motivo. La cobertura de autores, año, tipo y derechos se calcula sobre los preparables. **Gestión de ARKs** reúne las acciones sobre ARKs existentes. El enlace de una evaluación permite volver a su resultado mientras siga en la memoria del cosechador.
+El resultado incluye el porcentaje preparable, el primer motivo de fallo de cada registro y hasta cinco identificadores OAI por motivo. La cobertura de los ocho campos bibliográficos se calcula sobre los preparables. **Gestión de ARKs** reúne las acciones sobre ARKs existentes. El enlace de una evaluación permite volver a su resultado mientras siga en la memoria del cosechador.
 
 The worker settings use nested configuration:
 

@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 @Getter
@@ -52,8 +53,11 @@ public class DarkProperties {
             List<Long> values = new ArrayList<>(); client.path("backoffSeconds").forEach(item -> values.add(item.asLong()));
             minter.getRetry().setBackoffSeconds(values);
         }
-        if (runtimeStage.has("metadataSchema")) setMetadataSchema(runtimeStage.path("metadataSchema").asText());
         if (runtimeStage.has("metadataMediaType")) setMetadataMediaType(runtimeStage.path("metadataMediaType").asText());
+        var assignments = new java.util.HashMap<String, Long>();
+        runtimeStage.path("l1TransformersBySchema").fields().forEachRemaining(entry ->
+                assignments.put(entry.getKey(), entry.getValue().longValue()));
+        ensureStage().setL1TransformersBySchema(Map.copyOf(assignments));
         if (runtimeStage.has("l1TransformerId"))
             ensureStage().setL1TransformerId(runtimeStage.hasNonNull("l1TransformerId")
                     ? runtimeStage.get("l1TransformerId").longValue() : null);
@@ -135,7 +139,6 @@ public class DarkProperties {
     @Getter
     @Setter
     public static class Metadata {
-        private String schema = "dublin_core";
         private String mediaType = "application/xml";
     }
 
@@ -145,6 +148,7 @@ public class DarkProperties {
         private int pageSize = 100;
         private int maxPagesPerRun = 0;
         private volatile Long l1TransformerId;
+        private volatile Map<String, Long> l1TransformersBySchema = Map.of();
     }
 
     @Getter
@@ -161,6 +165,11 @@ public class DarkProperties {
 
     public int getStagePageSize() {
         return stage != null ? Math.max(1, stage.getPageSize()) : 100;
+    }
+
+    public Long resolveL1Transformer(String source) {
+        if (stage == null || source == null) return getL1TransformerId();
+        return stage.getL1TransformersBySchema().getOrDefault(source, getL1TransformerId());
     }
 
     public Long getL1TransformerId() {
@@ -199,17 +208,6 @@ public class DarkProperties {
             reconcile = new Reconcile();
         }
         reconcile.setPageSize(reconcilePageSize);
-    }
-
-    public String getMetadataSchema() {
-        return metadata != null ? normalize(metadata.getSchema()) : null;
-    }
-
-    public void setMetadataSchema(String metadataSchema) {
-        if (metadata == null) {
-            metadata = new Metadata();
-        }
-        metadata.setSchema(normalize(metadataSchema));
     }
 
     public String getMetadataMediaType() {

@@ -15,7 +15,6 @@ import org.lareferencia.contrib.dark.domain.DarkTrackingState;
 import org.lareferencia.contrib.dark.repositories.DarkTrackingRepository;
 import org.lareferencia.contrib.dark.services.DarkLevel1MetadataService;
 import org.lareferencia.contrib.dark.services.DarkNetworkSettingsResolver;
-import org.lareferencia.contrib.dark.services.DarkOriginalMetadataTransformerService;
 import org.lareferencia.contrib.dark.services.DarkProperties;
 import org.lareferencia.contrib.dark.services.DarkStagePayloadService;
 import org.lareferencia.contrib.dark.services.DarkL1TransformerService;
@@ -76,9 +75,6 @@ class DarkStageWorkerTest {
     @Mock
     private CatalogDatabaseManager catalogDatabaseManager;
 
-    @Mock
-    private DarkOriginalMetadataTransformerService darkOriginalMetadataTransformerService;
-
     @InjectMocks
     private DarkStageWorker worker;
 
@@ -88,16 +84,15 @@ class DarkStageWorkerTest {
     void setUp() {
         worker.configureAttemptTransactions(mock(org.springframework.transaction.PlatformTransactionManager.class));
         properties.setAuthorityId("authority-1");
-        properties.setMetadataSchema("dublin_core");
         properties.setReserveBatchSize(100);
         ReflectionTestUtils.setField(worker, "darkProperties", properties);
+        ReflectionTestUtils.setField(worker, "l1Profile", new DarkStagePayloadService.Profile(mock(org.lareferencia.core.worker.validation.ITransformer.class), null));
         ReflectionTestUtils.setField(worker, "payloads", new DarkStagePayloadService(properties,
-                darkOriginalMetadataTransformerService, urlExtractionService, level1MetadataService,
+                urlExtractionService, level1MetadataService,
                 mock(DarkL1TransformerService.class)));
         ReflectionTestUtils.setField(worker, "snapshotMetadata", mockSnapshot());
         ReflectionTestUtils.setField(worker, "currentArkNaan", "12345");
         ReflectionTestUtils.setField(worker, "currentSourceMetadataSchema", "xoai");
-        ReflectionTestUtils.setField(worker, "currentTargetMetadataSchema", "dublin_core");
         ReflectionTestUtils.setField(worker, "runningContext", new NetworkRunningContext(mockNetwork()));
     }
 
@@ -121,10 +116,8 @@ class DarkStageWorkerTest {
     void reservesAndStagesNewRecord() throws Exception {
         OAIRecord record = OAIRecord.create("oai:test:1", null, "hash-1", false);
         when(metadataStore.getMetadata(any(), eq("hash-1"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(eq("oai:test:1"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/1");
-        when(level1MetadataService.buildMinimalMetadata(eq("oai:test:1"), any(), eq("https://example.org/resource/1")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/1", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:1"))).thenReturn(Optional.empty());
 
@@ -178,10 +171,8 @@ class DarkStageWorkerTest {
             return row;
         });
         when(metadataStore.getMetadata(any(), any())).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(any(), any(), any(), any(), any()))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/1");
-        when(level1MetadataService.buildMinimalMetadata(any(), any(), any())).thenReturn(Map.of("title", "Test"));
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/1", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any())).thenReturn(Map.of("title", "Test"));
         var deferred = mock(org.lareferencia.contrib.dark.client.ReservationDeferred.class);
         var deadline = java.time.Instant.now().plusSeconds(60);
         when(deferred.getRetryAt()).thenReturn(deadline);
@@ -218,12 +209,8 @@ class DarkStageWorkerTest {
         OAIRecord record = OAIRecord.create("oai:test:2", null, "hash-2", false);
         Map<String, Object> minimalMetadata = Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026);
         when(metadataStore.getMetadata(any(), eq("hash-2"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(
-                eq("oai:test:2"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/2");
-        when(level1MetadataService.buildMinimalMetadata(
-                eq("oai:test:2"), any(), eq("https://example.org/resource/2")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/2", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(minimalMetadata);
         DarkTrackingRecord trackingRecord = new DarkTrackingRecord();
         trackingRecord.setOaiId("oai:test:2");
@@ -241,9 +228,8 @@ class DarkStageWorkerTest {
         worker.postPage();
 
         verify(metadataStore).getMetadata(any(), eq("hash-2"));
-        verify(darkOriginalMetadataTransformerService).transformForMinter(any(), any(), any(), any(), any());
-        verify(urlExtractionService).extractBestUrl(any());
-        verify(level1MetadataService).buildMinimalMetadata(any(), any(), any());
+        verify(urlExtractionService).read(any());
+        verify(level1MetadataService).readTransformedMetadata(any());
         verify(darkMinterClient, never()).reserveBatch(any(), any());
         verify(darkMinterClient, never()).stageArk(any(), any(), any());
         verify(darkTrackingRepository, never()).save(any(DarkTrackingRecord.class));
@@ -254,10 +240,8 @@ class DarkStageWorkerTest {
     void stopsOnSystemicReservationFailure() throws Exception {
         OAIRecord record = OAIRecord.create("oai:test:3", null, "hash-3", false);
         when(metadataStore.getMetadata(any(), eq("hash-3"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(eq("oai:test:3"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/3");
-        when(level1MetadataService.buildMinimalMetadata(eq("oai:test:3"), any(), eq("https://example.org/resource/3")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/3", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:3"))).thenReturn(Optional.empty());
 
@@ -283,10 +267,8 @@ class DarkStageWorkerTest {
     void stopsOnSystemicStageFailureAfterReservation() throws Exception {
         OAIRecord record = OAIRecord.create("oai:test:4", null, "hash-4", false);
         when(metadataStore.getMetadata(any(), eq("hash-4"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(eq("oai:test:4"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/4");
-        when(level1MetadataService.buildMinimalMetadata(eq("oai:test:4"), any(), eq("https://example.org/resource/4")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/4", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:4"))).thenReturn(Optional.empty());
 
@@ -339,10 +321,8 @@ class DarkStageWorkerTest {
         trackingRecord.setState(DarkTrackingState.PUBLISHED);
 
         when(metadataStore.getMetadata(any(), eq("hash-5-new"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(eq("oai:test:5"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/5/new");
-        when(level1MetadataService.buildMinimalMetadata(eq("oai:test:5"), any(), eq("https://example.org/resource/5/new")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/5/new", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:5"))).thenReturn(Optional.of(trackingRecord));
         properties.getMinter().getAuthentication().setMode("dark2");
@@ -394,10 +374,8 @@ class DarkStageWorkerTest {
         trackingRecord.setState(DarkTrackingState.PUBLISHED);
 
         when(metadataStore.getMetadata(any(), eq("hash-6-new"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(eq("oai:test:6"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/6/new");
-        when(level1MetadataService.buildMinimalMetadata(eq("oai:test:6"), any(), eq("https://example.org/resource/6/new")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/6/new", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:6"))).thenReturn(Optional.of(trackingRecord));
 
@@ -432,10 +410,8 @@ class DarkStageWorkerTest {
         trackingRecord.setState(DarkTrackingState.UPDATE);
 
         when(metadataStore.getMetadata(any(), eq("hash-7"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(eq("oai:test:7"), isNull(), eq("<metadata/>"), eq("xoai"), eq("dublin_core")))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/resource/7");
-        when(level1MetadataService.buildMinimalMetadata(eq("oai:test:7"), any(), eq("https://example.org/resource/7")))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/resource/7", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:7"))).thenReturn(Optional.of(trackingRecord));
 
@@ -459,10 +435,8 @@ class DarkStageWorkerTest {
     void retriesPreparationErrors() throws Exception {
         OAIRecord record = OAIRecord.create("oai:test:no-title", null, "hash-no-title", false);
         when(metadataStore.getMetadata(any(), eq("hash-no-title"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(any(), any(), any(), any(), any()))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/no-title");
-        when(level1MetadataService.buildMinimalMetadata(any(), any(), any()))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/no-title", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenThrow(new IllegalArgumentException("Missing dc.title"));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:no-title")))
                 .thenReturn(Optional.empty());
@@ -474,7 +448,7 @@ class DarkStageWorkerTest {
         worker.processItem(record);
         worker.postPage();
 
-        verify(level1MetadataService, times(2)).buildMinimalMetadata(any(), any(), any());
+        verify(level1MetadataService, times(2)).readTransformedMetadata(any());
         verify(darkTrackingRepository, times(2)).save(any(DarkTrackingRecord.class));
         verify(darkMinterClient, never()).reserveBatch(any(), any());
     }
@@ -484,10 +458,8 @@ class DarkStageWorkerTest {
     void countsBatchReservationErrorOnce() throws Exception {
         OAIRecord record = OAIRecord.create("oai:test:batch-error", null, "hash-batch", false);
         when(metadataStore.getMetadata(any(), eq("hash-batch"))).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(any(), any(), any(), any(), any()))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/batch-error");
-        when(level1MetadataService.buildMinimalMetadata(any(), any(), any()))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/batch-error", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenReturn(Map.of("title", "Demo", "authors", List.of("Ada"), "year", 2026));
         when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "oai:test:batch-error")))
                 .thenReturn(Optional.empty());
@@ -543,7 +515,7 @@ class DarkStageWorkerTest {
         request.setOriginalMetadata("<record />");
         assertNotEquals(hash, hashFor(request));
         request.setOriginalMetadata("<record/>");
-        request.setMetadataSchema("other-schema");
+        request.setMetadataSchema("xoai_openaire");
         assertNotEquals(hash, hashFor(request));
         request.setMetadataSchema("xoai");
         request.setMetadataMediaType("text/xml");
@@ -564,10 +536,8 @@ class DarkStageWorkerTest {
     @DisplayName("Halt a page when the same preparation error reaches ninety percent")
     void haltsOnSystemicPreparationFailure() throws Exception {
         when(metadataStore.getMetadata(any(), any())).thenReturn("<metadata/>");
-        when(darkOriginalMetadataTransformerService.transformForMinter(any(), any(), any(), any(), any()))
-                .thenReturn("<metadata/>");
-        when(urlExtractionService.extractBestUrl(any())).thenReturn("https://example.org/systemic");
-        when(level1MetadataService.buildMinimalMetadata(any(), any(), any()))
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/systemic", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any()))
                 .thenThrow(new IllegalArgumentException("Missing dc.title"));
         when(darkTrackingRepository.findById(any(DarkTrackingRecordId.class))).thenReturn(Optional.empty());
 
@@ -585,7 +555,7 @@ class DarkStageWorkerTest {
 
     private String hashFor(Map<String, Object> metadata, String target) {
         var request = StageArkRequest.builder().originalMetadata("<metadata/>").minimalMetadata(metadata)
-                .target(target).metadataSchema("dublin_core").metadataMediaType(properties.getMetadataMediaType()).build();
+                .target(target).metadataSchema("xoai").metadataMediaType(properties.getMetadataMediaType()).build();
         return hashFor(request);
     }
 

@@ -16,16 +16,13 @@ import org.lareferencia.contrib.dark.domain.DarkTrackingRecord;
 import org.lareferencia.contrib.dark.domain.DarkTrackingRecordId;
 import org.lareferencia.contrib.dark.domain.DarkTrackingState;
 import org.lareferencia.contrib.dark.repositories.DarkTrackingRepository;
-import org.lareferencia.contrib.dark.services.DarkLevel1MetadataService;
 import org.lareferencia.contrib.dark.services.DarkErrorCodec;
 import org.lareferencia.contrib.dark.services.DarkAttemptTracking;
 import org.lareferencia.contrib.dark.services.DarkNetworkSettingsResolver;
 import org.lareferencia.contrib.dark.services.DarkStagePayloadService;
 import org.lareferencia.contrib.dark.services.DarkProperties;
-import org.lareferencia.core.worker.validation.ITransformer;
 import org.lareferencia.core.metadata.IMetadataStore;
 import org.lareferencia.core.metadata.ISnapshotStore;
-import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.metadata.SnapshotMetadata;
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.repository.catalog.CatalogDatabaseManager;
@@ -72,8 +69,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     @Autowired
     private DarkProperties darkProperties;
 
-    @Autowired
-    private DarkLevel1MetadataService level1MetadataService;
 
     @Autowired
     private DarkTrackingRepository darkTrackingRepository;
@@ -90,7 +85,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     @Autowired
     private DarkStagePayloadService payloads;
 
-    private ITransformer l1Profile;
+    private DarkStagePayloadService.Profile l1Profile;
 
     private final DarkErrorCodec darkErrorCodec = new DarkErrorCodec();
 
@@ -105,7 +100,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     private SnapshotMetadata snapshotMetadata;
     private String currentArkNaan;
     private String currentSourceMetadataSchema;
-    private String currentTargetMetadataSchema;
     private final List<DarkStageCandidate> recordsToReserve = new ArrayList<>();
     private final List<DarkStageCandidate> recordsToStage = new ArrayList<>();
     private int pageProcessed;
@@ -135,7 +129,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         resetRunCounters();
         currentArkNaan = null;
         currentSourceMetadataSchema = runningContext.getNetwork().getMetadataStoreSchema();
-        currentTargetMetadataSchema = darkProperties.getMetadataSchema();
 
         if (currentSourceMetadataSchema == null || currentSourceMetadataSchema.isBlank()) {
             logError("DARK stage cannot start for network " + runningContext.getNetwork().getAcronym()
@@ -165,8 +158,8 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         }
 
         snapshotMetadata = snapshotStore.getSnapshotMetadata(snapshotId);
-        Long profileId = darkProperties.getL1TransformerId();
-        l1Profile = payloads.loadProfile(profileId);
+        Long profileId = darkProperties.resolveL1Transformer(currentSourceMetadataSchema);
+        l1Profile = payloads.loadProfile(profileId, currentSourceMetadataSchema);
         Package workerPackage = DarkStageWorker.class.getPackage();
         String implementationVersion = workerPackage != null ? workerPackage.getImplementationVersion() : null;
         String codeSource = DarkStageWorker.class.getProtectionDomain() != null
@@ -182,11 +175,9 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 darkProperties.getStagePageSize(),
                 darkProperties.getStageMaxPagesPerRun() == 0 ? "all" : darkProperties.getStageMaxPagesPerRun(),
                 darkProperties.getReserveBatchSize())
-                + String.format(" | schema=%s->%s | transform=%s | mapping=%s | build=%s | source=%s",
+                + String.format(" | schema=%s | mapping=%s | build=%s | source=%s",
                 currentSourceMetadataSchema,
-                currentTargetMetadataSchema,
-                !currentSourceMetadataSchema.equals(currentTargetMetadataSchema),
-                profileId == null ? DarkLevel1MetadataService.MAPPING_VERSION : "transformer-" + profileId,
+                profileId == null ? "packaged-" + currentSourceMetadataSchema : "transformer-" + profileId,
                 implementationVersion != null ? implementationVersion : "unknown",
                 codeSource));
         List<String> selectedOaiIds = runningContext instanceof DarkManualRunningContext manualContext
@@ -253,7 +244,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                     + " | sourceHash=" + record.getOriginalMetadataHash()
                     + " | sourceSchema=" + currentSourceMetadataSchema
                     + " | errorType=" + e.getClass().getSimpleName()
-                    + " | " + authorFieldDiagnostics(record)
                     + " | message=" + safeErrorMessage(e));
             persistError(record.getIdentifier(), null, record.getOriginalMetadataHash(),
                     existingRecord != null && darkErrorCodec.hasUnknownOutcome(existingRecord.getLastError())
@@ -313,7 +303,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     private DarkStageCandidate prepareStageCandidate(OAIRecord record, DarkTrackingRecord existingRecord) throws Exception {
         String originalMetadata = metadataStore.getMetadata(snapshotMetadata, record.getOriginalMetadataHash());
         StageArkRequest request = payloads.prepare(l1Profile, snapshotMetadata, record, originalMetadata,
-                currentSourceMetadataSchema, currentTargetMetadataSchema);
+                currentSourceMetadataSchema);
 
         return DarkStageCandidate.builder()
                 .oaiId(record.getIdentifier())
@@ -434,8 +424,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         synchronized (darkProperties) {
             darkMinterClient.requireModificationsEnabled();
             currentSourceMetadataSchema = network.getMetadataStoreSchema();
-            currentTargetMetadataSchema = darkProperties.getMetadataSchema();
-            l1Profile = payloads.loadProfile(darkProperties.getL1TransformerId());
+            l1Profile = payloads.loadProfile(darkProperties.resolveL1Transformer(currentSourceMetadataSchema), currentSourceMetadataSchema);
             for (var record : records) {
                 var row = rows.get(record.getIdentifier());
                 var pending = darkErrorCodec.readPendingReservation(row.getLastError());
@@ -813,9 +802,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         if (darkProperties.getAuthorityId() == null || darkProperties.getAuthorityId().isBlank()) {
             throw new IllegalStateException("dark.authority-id must be configured");
         }
-        if (darkProperties.getMetadataSchema() == null || darkProperties.getMetadataSchema().isBlank()) {
-            throw new IllegalStateException("dark.metadata.schema must be configured");
-        }
     }
 
     private String calculateStagePayloadHash(StageArkRequest request) throws Exception {
@@ -847,18 +833,6 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
 
     private String safeErrorMessage(Exception error) {
         return error.getMessage() == null || error.getMessage().isBlank() ? "No error message" : error.getMessage();
-    }
-
-    private String authorFieldDiagnostics(OAIRecord record) {
-        try {
-            String xml = metadataStore.getMetadata(snapshotMetadata, record.getOriginalMetadataHash());
-            OAIRecordMetadata metadata = new OAIRecordMetadata(record.getIdentifier(), xml);
-            return "dcCreatorCount=" + level1MetadataService.countFieldOccurrences(metadata, "dc.creator")
-                    + " | dcContributorAuthorCount="
-                    + level1MetadataService.countFieldOccurrences(metadata, "dc.contributor.author");
-        } catch (Exception diagnosticError) {
-            return "authorFieldDiagnostics=unavailable(" + diagnosticError.getClass().getSimpleName() + ")";
-        }
     }
 
     private void validateReserveResponse(ReserveBatchResponse response) {

@@ -49,6 +49,7 @@ public class DarkRuntimeConfigurationService {
             DarkRuntimeConfiguration row = repository.findById(CONFIGURATION_ID).orElse(null);
             ObjectNode value = row == null || row.getConfiguration() == null ? (ObjectNode) defaults() : (ObjectNode) row.getConfiguration().deepCopy();
             ObjectNode stage = object(value, "stage");
+            stage.remove("metadataSchema");
             if (!stage.has("l1TransformerId")) stage.put("l1TransformerId", properties.getL1TransformerId());
             value.set("stage", stage);
             ObjectNode auth = authentication(value);
@@ -65,7 +66,10 @@ public class DarkRuntimeConfigurationService {
             ObjectNode current = (ObjectNode) get();
             ObjectNode currentAuth = authentication(current);
             ObjectNode stage = (ObjectNode) next.path("stage");
+            stage.remove("metadataSchema");
             if (!stage.has("l1TransformerId")) stage.set("l1TransformerId", current.at("/stage/l1TransformerId"));
+            if (!stage.has("l1TransformersBySchema") && current.path("stage").has("l1TransformersBySchema"))
+                stage.set("l1TransformersBySchema", current.at("/stage/l1TransformersBySchema"));
             ObjectNode client = (ObjectNode) next.path("client");
             if (client.has("authentication") && !client.path("authentication").isObject())
                 throw new IllegalArgumentException("client.authentication must be an object");
@@ -119,6 +123,10 @@ public class DarkRuntimeConfigurationService {
     private JsonNode save(ObjectNode next, String updatedBy) {
         transactions.executeWithoutResult(status -> {
             // Keep selection and deletion from passing their checks concurrently.
+            for (JsonNode profile : next.at("/stage/l1TransformersBySchema")) {
+                if (entityManager.find(Transformer.class, profile.longValue(), LockModeType.PESSIMISTIC_READ) == null)
+                    throw new IllegalArgumentException("The selected L1 transformer does not exist: " + profile);
+            }
             JsonNode selected = next.at("/stage/l1TransformerId");
             if (selected.isIntegralNumber() && entityManager.find(Transformer.class, selected.longValue(), LockModeType.PESSIMISTIC_READ) == null)
                 throw new IllegalArgumentException("The selected L1 transformer does not exist: " + selected);
@@ -137,6 +145,10 @@ public class DarkRuntimeConfigurationService {
                 .map(DarkRuntimeConfiguration::getConfiguration)
                 .map(config -> config.path("stage"))
                 .orElse(null);
+        if (stage != null) {
+            for (JsonNode profile : stage.path("l1TransformersBySchema"))
+                if (id.equals(profile.longValue())) return true;
+        }
         if (stage != null && stage.has("l1TransformerId")) {
             return stage.hasNonNull("l1TransformerId") && id.equals(stage.get("l1TransformerId").longValue());
         }
@@ -186,7 +198,6 @@ public class DarkRuntimeConfigurationService {
         properties.getMinter().getRetry().getBackoffSeconds().forEach(backoff::add);
         ObjectNode stage = root.putObject("stage");
         stage.put("l1TransformerId", properties.getL1TransformerId());
-        stage.put("metadataSchema", properties.getMetadataSchema());
         stage.put("metadataMediaType", properties.getMetadataMediaType());
         stage.put("pageSize", properties.getStagePageSize());
         stage.put("maxPagesPerRun", properties.getStageMaxPagesPerRun());
@@ -215,6 +226,15 @@ public class DarkRuntimeConfigurationService {
         if (value.path("stage").path("pageSize").asInt(0) < 1 || value.path("reconcile").path("pageSize").asInt(0) < 1)
             throw new IllegalArgumentException("page sizes must be greater than zero");
         if (value.path("stage").path("reserveBatchSize").asInt(0) < 1) throw new IllegalArgumentException("stage.reserveBatchSize must be greater than zero");
+        JsonNode profiles = value.at("/stage/l1TransformersBySchema");
+        if (!profiles.isMissingNode() && !profiles.isObject())
+            throw new IllegalArgumentException("stage.l1TransformersBySchema must be an object");
+        profiles.fields().forEachRemaining(entry -> {
+            JsonNode id = entry.getValue();
+            if (!java.util.Set.of("xoai", "xoai_openaire").contains(entry.getKey())
+                    || !id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() < 1)
+                throw new IllegalArgumentException("Invalid L1 transformer assignment for " + entry.getKey());
+        });
         JsonNode selected = value.at("/stage/l1TransformerId");
         if (!selected.isMissingNode() && !selected.isNull()
                 && (!selected.isIntegralNumber() || !selected.canConvertToLong() || selected.longValue() < 1))

@@ -1,5 +1,10 @@
 package org.lareferencia.contrib.dark.services;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import org.lareferencia.core.domain.Transformer;
+import org.lareferencia.core.domain.TransformerRule;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.metadata.SnapshotMetadata;
 import org.lareferencia.core.repository.catalog.OAIRecord;
@@ -25,10 +30,37 @@ public class DarkL1TransformerService {
         this.level1 = level1;
     }
 
+    /** Use the same rule deserialization and ordering as a stored profile. */
+    public ITransformer packaged(String schema) {
+        String filename = switch (schema) {
+            case "xoai" -> "dark-l1-base-v1.json";
+            case "xoai_openaire" -> "dark-l1-xoai-openaire.json";
+            default -> throw new IllegalArgumentException("No packaged L1 transformer for " + schema);
+        };
+        try (var input = getClass().getResourceAsStream("/transformers/" + filename)) {
+            if (input == null) throw new IllegalStateException("Missing L1 template " + filename);
+            var configuration = new ObjectMapper().readTree(input).path("configuration");
+            var model = new Transformer();
+            model.setName(configuration.path("name").asText());
+            for (var entry : configuration.path("rules")) {
+                var rule = new TransformerRule();
+                rule.setName(entry.path("name").asText());
+                rule.setRunorder(entry.path("runOrder").asInt());
+                var config = (ObjectNode) entry.get("configuration");
+                config.put("@class", entry.path("className").asText());
+                rule.setJsonserialization(config.toString());
+                model.getRules().add(rule);
+            }
+            return validation.createTransformerFromModel(model);
+        } catch (IOException | ValidationException e) {
+            throw new IllegalStateException("Cannot load L1 template " + filename, e);
+        }
+    }
+
     /** Materialize the ordered rules once per run while the persistent rule collection is available. */
     @Transactional(readOnly = true)
     public ITransformer load(Long id) {
-        if (id == null) return null;
+        if (id == null) throw new IllegalArgumentException("Missing transformer ID");
         var profile = transformers.findById(id)
                 .orElseThrow(() -> new IllegalStateException("L1 transformer " + id + " was not found"));
         try {
@@ -40,12 +72,20 @@ public class DarkL1TransformerService {
 
     /** Applies rules to the caller's per-record working DOM; L2 remains the original XML string. */
     public Map<String, Object> transform(ITransformer transformer, SnapshotMetadata snapshot, OAIRecord record,
-            OAIRecordMetadata workingMetadata, String targetUrl) throws ValidationException {
+            OAIRecordMetadata workingMetadata) throws ValidationException {
+        apply(transformer, snapshot, record, workingMetadata);
+        return level1.readTransformedMetadata(workingMetadata);
+    }
+
+    void apply(ITransformer transformer, SnapshotMetadata snapshot, OAIRecord record,
+            OAIRecordMetadata workingMetadata) throws ValidationException {
+        // Source records must not supply their own prepared output.
+        for (var node : workingMetadata.getFieldNodesByXPath("/*/*[@name='dark']//*[@name='value']"))
+            workingMetadata.removeNode(node);
         // A rule may also rewrite the catalogue identifier.
         var workingRecord = new OAIRecord(record.getId(), record.getIdentifier(), record.getDatestamp(),
                 record.getOriginalMetadataHash(), record.isDeleted());
         workingRecord.setChangeType(record.getChangeType());
         transformer.transform(snapshot, workingRecord, workingMetadata);
-        return level1.readTransformedMetadata(workingMetadata, targetUrl);
     }
 }

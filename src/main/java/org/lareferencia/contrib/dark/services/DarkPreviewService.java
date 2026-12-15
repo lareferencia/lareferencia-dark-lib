@@ -54,8 +54,7 @@ public class DarkPreviewService {
         }
         SnapshotMetadata snapshot = snapshots.getSnapshotMetadata(snapshotId);
         String sourceSchema = network.getMetadataStoreSchema();
-        String targetSchema = properties.getMetadataSchema();
-        var profile = payloads.loadProfile(properties.getL1TransformerId());
+        var profile = payloads.loadProfile(properties.resolveL1Transformer(sourceSchema), sourceSchema);
         List<PreviewItem> result = new ArrayList<>();
         CatalogRecordPaginator paginator = new CatalogRecordPaginator(snapshot, catalog, oaiIds);
         paginator.setPageSize(Math.max(100, oaiIds.size()));
@@ -66,16 +65,16 @@ public class DarkPreviewService {
                 found.add(record.getIdentifier());
                 try {
                     String original = metadataStore.getMetadata(snapshot, record.getOriginalMetadataHash());
-                    StageArkRequest request = payloads.prepare(profile, snapshot, record, original, sourceSchema, targetSchema);
-                    String transformed = request.getOriginalMetadata();
+                    StageArkRequest request = payloads.prepare(profile, snapshot, record, original, sourceSchema);
+                    String level2 = request.getOriginalMetadata();
                     Map<String, Object> minimal = request.getMinimalMetadata();
                     DarkTrackingRecord current = naan == null ? null : tracking.findByIdArkNaanAndIdOaiId(naan, record.getIdentifier()).orElse(null);
                     int l1Bytes = JSON.writeValueAsBytes(minimal).length;
-                    int l2Bytes = transformed == null ? 0 : transformed.getBytes(StandardCharsets.UTF_8).length;
+                    int l2Bytes = level2.getBytes(StandardCharsets.UTF_8).length;
                     int payloadBytes = JSON.writeValueAsBytes(request).length;
                     result.add(new PreviewItem(record.getIdentifier(), current == null ? null : current.getArk(),
                             current == null || current.getState() == null ? null : current.getState().name(), true, null,
-                            request.getTarget(), l1Bytes, l2Bytes, payloadBytes, List.of(), minimal, transformed));
+                            request.getTarget(), l1Bytes, l2Bytes, payloadBytes, List.of(), minimal, level2));
                 } catch (Exception e) {
                     result.add(PreviewItem.error(record.getIdentifier(), null, null, "VALIDATION", bounded(e.getMessage())));
                 }
