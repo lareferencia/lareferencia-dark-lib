@@ -30,16 +30,25 @@ public class DarkL1TransformerService {
         this.level1 = level1;
     }
 
-    /** Use the same rule deserialization and ordering as a stored profile. */
-    public ITransformer packaged(String schema) {
+    public static com.fasterxml.jackson.databind.JsonNode template(String schema) {
         String filename = switch (schema) {
             case "xoai" -> "dark-l1-base-v1.json";
             case "xoai_openaire" -> "dark-l1-xoai-openaire.json";
+            case "enrichment" -> "dark-published-ark.json";
             default -> throw new IllegalArgumentException("No packaged L1 transformer for " + schema);
         };
-        try (var input = getClass().getResourceAsStream("/transformers/" + filename)) {
+        try (var input = DarkL1TransformerService.class.getResourceAsStream("/transformers/" + filename)) {
             if (input == null) throw new IllegalStateException("Missing L1 template " + filename);
-            var configuration = new ObjectMapper().readTree(input).path("configuration");
+            return new ObjectMapper().readTree(input);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read template " + filename, e);
+        }
+    }
+
+    /** Use the same rule deserialization and ordering as a stored profile. */
+    public ITransformer packaged(String schema) {
+        try {
+            var configuration = template(schema).path("configuration");
             var model = new Transformer();
             model.setName(configuration.path("name").asText());
             for (var entry : configuration.path("rules")) {
@@ -52,8 +61,8 @@ public class DarkL1TransformerService {
                 model.getRules().add(rule);
             }
             return validation.createTransformerFromModel(model);
-        } catch (IOException | ValidationException e) {
-            throw new IllegalStateException("Cannot load L1 template " + filename, e);
+        } catch (ValidationException e) {
+            throw new IllegalStateException("Cannot load L1 template " + schema, e);
         }
     }
 

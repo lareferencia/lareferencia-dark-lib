@@ -158,7 +158,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         }
 
         snapshotMetadata = snapshotStore.getSnapshotMetadata(snapshotId);
-        Long profileId = darkProperties.resolveL1Transformer(currentSourceMetadataSchema);
+        Long profileId = darkProperties.resolveL1Transformer(runningContext.getNetwork().getId(), currentSourceMetadataSchema);
         l1Profile = payloads.loadProfile(profileId, currentSourceMetadataSchema);
         Package workerPackage = DarkStageWorker.class.getPackage();
         String implementationVersion = workerPackage != null ? workerPackage.getImplementationVersion() : null;
@@ -424,7 +424,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         synchronized (darkProperties) {
             darkMinterClient.requireModificationsEnabled();
             currentSourceMetadataSchema = network.getMetadataStoreSchema();
-            l1Profile = payloads.loadProfile(darkProperties.resolveL1Transformer(currentSourceMetadataSchema), currentSourceMetadataSchema);
+            l1Profile = payloads.loadProfile(darkProperties.resolveL1Transformer(network.getId(), currentSourceMetadataSchema), currentSourceMetadataSchema);
             for (var record : records) {
                 var row = rows.get(record.getIdentifier());
                 var pending = darkErrorCodec.readPendingReservation(row.getLastError());

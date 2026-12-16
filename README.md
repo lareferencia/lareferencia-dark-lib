@@ -22,9 +22,19 @@ La regla consulta `dark_tracking_record` por el atributo `ark_naan` de la red y 
 
 Cuando no hay un perfil seleccionado, dARK ejecuta la plantilla incluida para el formato almacenado de la red. Usa [dARK L1 XOAI](src/main/resources/transformers/dark-l1-base-v1.json) para `xoai` y [dARK L1 XOAI-OpenAIRE](src/main/resources/transformers/dark-l1-xoai-openaire.json) para `xoai_openaire`. Ambos formatos usan el mismo motor que los perfiles importados.
 
-Para personalizar una plantilla, impórtala desde **Transformadores** y asígnala en **Identificadores dARK → Configuración**. Tiene prioridad el perfil del formato, luego la selección general y finalmente la plantilla incluida. La evaluación permite probar otro perfil sin guardar cambios. Los perfiles se guardan por ID y se pueden renombrar.
+En **Identificadores dARK → Configuración → Plantillas incluidas** puedes descargar el JSON o elegir **Abrir en Transformadores**. El editor abre una copia en otra pestaña. **Guardar** crea el perfil con todas sus reglas y **Cancelar** descarta el borrador. Asígnala por formato o como excepción de una red. La excepción tiene prioridad sobre el perfil del formato, la selección general de **Configuración avanzada** y la plantilla incluida, en ese orden. Elegir la configuración del formato elimina la excepción. La evaluación permite probar otro perfil sin guardar cambios.
 
-dARK envía en L2 el XML original del registro sin convertirlo. El campo `metadata_schema` indica el esquema de almacenamiento configurado en la red. Las reglas L1 trabajan sobre una copia del XML. Las instalaciones anteriores pueden conservar el ajuste `dark.metadata.schema`, que ya no tiene efecto.
+Debajo de **Formato de salida de L2**, la sección **Agregar el ARK publicado a los registros** ofrece la plantilla **dARK Enrichment**. Guarda una copia en Transformadores y asígnala como transformador principal o secundario en cada fuente que quieras enriquecer. Durante la transformación, la regla consulta el seguimiento local por NAAN e identificador OAI y añade el ARK publicado a `dc.identifier.dark` por defecto, sin duplicarlo. Si se publica después, ejecuta una validación y transformación completa para incluir los registros cuyo XML no cambió.
+
+### Salida de L2
+
+La conexión, L1, L2 y la configuración avanzada se editan por separado. Pulsa **Editar** en el bloque correspondiente y elige **Guardar** o **Cancelar** antes de editar otro bloque.
+
+En **Formato de salida de L2**, cada fila muestra el formato de origen, el formato de envío y las conversiones disponibles para todas las fuentes de ese origen. Si no hay conversiones disponibles, se muestra el formato original sin selector. **Conservar original** mantiene el XML almacenado y su esquema. Puedes elegir un crosswalk bibliográfico directo instalado para cada formato de origen. La conversión parte del XML almacenado, independientemente de las reglas L1. El campo `metadata_schema` identifica el formato enviado. El antiguo ajuste `dark.metadata.schema` se ignora.
+
+El crosswalk `xoai_openaire2xoai.xsl` convierte XOAI-OpenAIRE a XOAI de DSpace mediante `dim2xoai.xsl`. Conserva las etiquetas de idioma y las repeticiones. Los valores sin equivalente DC se almacenan en campos planos del esquema local, por ejemplo `local.creator.identifier`. Las dos estructuras de archivo usan `dc.relation.haspart`, `dc.format.mimetype` y `dc.rights.access`. La fuente y sus datos de paginación se guardan en `dc.source` y sus calificadores, el financiador en `dc.description.sponsorship`, la URI del proyecto en `dc.relation.project` y el tipo general en `dc.type.general`. OAI-DC exporta los campos DC sin sus calificadores y omite el esquema local. Los campos desconocidos conservan la ruta original aplanada. Se pierde la asociación entre los identificadores y cada autor, y también entre los datos de cada archivo o financiación. Para conservar esas relaciones, elige el original.
+
+Al elegir una conversión, compara los dos XML en la vista previa y evalúa la colección antes del envío. Una conversión puede omitir campos y cambiar el hash del depósito. Si falla, la preparación del registro falla. Para volver al XML almacenado selecciona **Conservar original**.
 
 ### Salida del transformador
 

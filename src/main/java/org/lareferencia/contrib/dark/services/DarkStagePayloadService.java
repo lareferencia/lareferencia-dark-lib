@@ -12,6 +12,8 @@ import org.springframework.stereotype.Service;
 /** Shared deposit preparation for previews, collection evaluations and submissions. */
 @Service
 public class DarkStagePayloadService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private DarkCrosswalks crosswalks;
     private final DarkProperties properties;
     private final UrlExtractionService urls;
     private final DarkLevel1MetadataService output;
@@ -25,12 +27,19 @@ public class DarkStagePayloadService {
         this.profiles = profiles;
     }
 
-    public record Profile(ITransformer main, ITransformer targetFallback) {}
+    public record Profile(ITransformer main, ITransformer targetFallback, String targetSchema) {
+        public Profile(ITransformer main, ITransformer targetFallback) {
+            this(main, targetFallback, null);
+        }
+    }
 
     public Profile loadProfile(Long id, String source) {
-        if (id == null) return new Profile(profiles.packaged(source), null);
+        String target = properties.resolveL2Format(source);
+        if (!source.equals(target) && !crosswalks.supports(source, target))
+            throw new IllegalStateException("L2 crosswalk unavailable: " + source + " -> " + target);
+        if (id == null) return new Profile(profiles.packaged(source), null, target);
         var fallback = "xoai".equals(source) || "xoai_openaire".equals(source) ? profiles.packaged(source) : null;
-        return new Profile(profiles.load(id), fallback);
+        return new Profile(profiles.load(id), fallback, target);
     }
 
     record DepositFormat(String source, String mediaType) {}
@@ -74,12 +83,15 @@ public class DarkStagePayloadService {
         }
         String target = selection.url();
         var level1 = output.readTransformedMetadata(metadata);
+        String schema = profile.targetSchema() == null ? format.source() : profile.targetSchema();
+        String level2 = format.source().equals(schema) ? original
+                : crosswalks.convert(format.source(), schema, id, original);
         var request = StageArkRequest.builder()
                 .authorityId(properties.getAuthorityId())
                 .target(target)
                 .minimalMetadata(level1)
-                .originalMetadata(original)
-                .metadataSchema(format.source())
+                .originalMetadata(level2)
+                .metadataSchema(schema)
                 .metadataMediaType(format.mediaType())
                 .build();
         return new Prepared(request, selection.source());

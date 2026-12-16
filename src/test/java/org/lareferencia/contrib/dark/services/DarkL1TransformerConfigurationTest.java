@@ -35,6 +35,23 @@ class DarkL1TransformerConfigurationTest {
         ReflectionTestUtils.setField(service, "entityManager", em);
     }
 
+    @Test void networkOverridesArePersistedProtectedAndRemovable() {
+        var config = (ObjectNode) service.defaults();
+        var stage = (ObjectNode) config.path("stage");
+        stage.putObject("l1TransformersBySchema").put("xoai", 8);
+        var overrides = stage.putObject("l1TransformersByNetwork").put("33", 10);
+        when(em.find(org.lareferencia.core.domain.Network.class, 33L)).thenReturn(new org.lareferencia.core.domain.Network());
+        when(em.find(eq(Transformer.class), anyLong(), eq(LockModeType.PESSIMISTIC_READ))).thenReturn(new Transformer());
+        service.replace(config, "admin");
+        assertEquals(10L, properties.resolveL1Transformer(33L, "xoai"));
+        assertEquals(8L, properties.resolveL1Transformer(34L, "xoai"));
+        assertTrue(service.isL1TransformerSelected(10L));
+        overrides.removeAll();
+        service.replace(config, "admin");
+        assertFalse(service.isL1TransformerSelected(10L));
+        assertEquals(8L, properties.resolveL1Transformer(33L, "xoai"));
+    }
+
     @Test void resolvesStoredFormatsAndProtectsAssignedProfiles() {
         ObjectNode config = (ObjectNode) service.defaults();
         ObjectNode stage = (ObjectNode) config.path("stage");

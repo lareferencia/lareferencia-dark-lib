@@ -58,6 +58,14 @@ public class DarkProperties {
         runtimeStage.path("l1TransformersBySchema").fields().forEachRemaining(entry ->
                 assignments.put(entry.getKey(), entry.getValue().longValue()));
         ensureStage().setL1TransformersBySchema(Map.copyOf(assignments));
+        var networks = new java.util.HashMap<Long, Long>();
+        runtimeStage.path("l1TransformersByNetwork").fields().forEachRemaining(entry ->
+                networks.put(Long.valueOf(entry.getKey()), entry.getValue().longValue()));
+        stage.setL1TransformersByNetwork(Map.copyOf(networks));
+        var formats = new java.util.HashMap<String, String>();
+        runtimeStage.path("l2FormatsBySchema").fields().forEachRemaining(entry ->
+                formats.put(entry.getKey(), entry.getValue().asText()));
+        stage.setL2FormatsBySchema(Map.copyOf(formats));
         if (runtimeStage.has("l1TransformerId"))
             ensureStage().setL1TransformerId(runtimeStage.hasNonNull("l1TransformerId")
                     ? runtimeStage.get("l1TransformerId").longValue() : null);
@@ -148,6 +156,8 @@ public class DarkProperties {
         private int pageSize = 100;
         private int maxPagesPerRun = 0;
         private volatile Long l1TransformerId;
+        private volatile Map<Long, Long> l1TransformersByNetwork = Map.of();
+        private volatile Map<String, String> l2FormatsBySchema = Map.of();
         private volatile Map<String, Long> l1TransformersBySchema = Map.of();
     }
 
@@ -165,6 +175,15 @@ public class DarkProperties {
 
     public int getStagePageSize() {
         return stage != null ? Math.max(1, stage.getPageSize()) : 100;
+    }
+
+    public Long resolveL1Transformer(Long networkId, String source) {
+        if (stage == null || networkId == null) return resolveL1Transformer(source);
+        return stage.getL1TransformersByNetwork().getOrDefault(networkId, resolveL1Transformer(source));
+    }
+
+    public String resolveL2Format(String source) {
+        return stage == null ? source : stage.getL2FormatsBySchema().getOrDefault(source, source);
     }
 
     public Long resolveL1Transformer(String source) {

@@ -54,7 +54,7 @@ public class DarkPreviewService {
         }
         SnapshotMetadata snapshot = snapshots.getSnapshotMetadata(snapshotId);
         String sourceSchema = network.getMetadataStoreSchema();
-        var profile = payloads.loadProfile(properties.resolveL1Transformer(sourceSchema), sourceSchema);
+        var profile = payloads.loadProfile(properties.resolveL1Transformer(network.getId(), sourceSchema), sourceSchema);
         List<PreviewItem> result = new ArrayList<>();
         CatalogRecordPaginator paginator = new CatalogRecordPaginator(snapshot, catalog, oaiIds);
         paginator.setPageSize(Math.max(100, oaiIds.size()));
@@ -74,7 +74,8 @@ public class DarkPreviewService {
                     int payloadBytes = JSON.writeValueAsBytes(request).length;
                     result.add(new PreviewItem(record.getIdentifier(), current == null ? null : current.getArk(),
                             current == null || current.getState() == null ? null : current.getState().name(), true, null,
-                            request.getTarget(), l1Bytes, l2Bytes, payloadBytes, List.of(), minimal, level2));
+                            request.getTarget(), l1Bytes, l2Bytes, payloadBytes, List.of(), minimal, level2,
+                            sourceSchema, request.getMetadataSchema(), sourceSchema.equals(request.getMetadataSchema()) ? null : original));
                 } catch (Exception e) {
                     result.add(PreviewItem.error(record.getIdentifier(), null, null, "VALIDATION", bounded(e.getMessage())));
                 }
@@ -109,9 +110,9 @@ public class DarkPreviewService {
 
     public record PreviewItem(String oaiId, String ark, String localState, boolean valid, String error,
             String targetUrl, Integer l1Bytes, Integer l2Bytes, Integer payloadBytes, List<String> warnings,
-            Map<String, Object> minimalMetadata, String originalMetadata) {
+            Map<String, Object> minimalMetadata, String originalMetadata, String sourceSchema, String metadataSchema, String sourceXml) {
         static PreviewItem error(String id, String ark, String localState, String code, String message) {
-            return new PreviewItem(id, ark, localState, false, code + ": " + message, null, null, null, null, List.of(), Map.of(), null);
+            return new PreviewItem(id, ark, localState, false, code + ": " + message, null, null, null, null, List.of(), Map.of(), null, null, null, null);
         }
     }
 }
