@@ -41,6 +41,7 @@ public class DarkLevel1MetadataService {
     }
 
     private static List<String> values(OAIRecordMetadata metadata, String field) {
-        return metadata.getFieldOcurrences(field).stream().map(String::trim).filter(v -> !v.isEmpty()).toList();
+        // Intermediate values such as dark.year.issued are never final L1 output.
+        return metadata.getFieldOcurrences(field + ":value").stream().map(String::trim).filter(v -> !v.isEmpty()).toList();
     }
 }

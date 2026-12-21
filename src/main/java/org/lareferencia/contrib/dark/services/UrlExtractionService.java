@@ -11,7 +11,7 @@ public class UrlExtractionService {
     public record Selection(String url, Source source) {}
 
     public Selection read(OAIRecordMetadata metadata) {
-        for (String value : metadata.getFieldOcurrences("dark.target")) {
+        for (String value : metadata.getFieldOcurrences("dark.target:value")) {
             try {
                 URI uri = URI.create(value.trim());
                 if (uri.getHost() != null && ("https".equalsIgnoreCase(uri.getScheme())
@@ -26,7 +26,7 @@ public class UrlExtractionService {
     }
 
     private Source source(OAIRecordMetadata metadata) {
-        for (String label : metadata.getFieldOcurrences("dark.targetSource"))
+        for (String label : metadata.getFieldOcurrences("dark.targetSource:value"))
             for (Source source : Source.values()) if (source.name().equals(label)) return source;
         return Source.TRANSFORMER;
     }

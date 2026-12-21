@@ -38,6 +38,12 @@ Al elegir una conversión, compara los dos XML en la vista previa y evalúa la c
 
 ### Salida del transformador
 
+Desde RC7, las rutas simples de origen incluyen valores directos y descendientes. La plantilla **dARK L1 XOAI** usa `dc.title:value`, `dc.date:value` y `dc.type:value` para los valores directos. Así prioriza el título principal, evita usar la fecha de ingreso como año de publicación y deja las versiones fuera del tipo documental. Las rutas específicas conservan su prioridad.
+
+Las copias de la plantilla guardadas en Transformadores no se actualizan automáticamente. Si usas una copia anterior, revisa los tres orígenes generales en las reglas 10, 50 y 70 y comprueba la vista previa de L1 antes de reanudar los depósitos.
+
+La salida de L1 y la URL de destino se leen solo en sus campos finales. Un valor de trabajo como `dark.author.raw` no impide escribir `dark.author` ni se envía como autor. Lo mismo se aplica a `dark.year.issued` frente a `dark.year` y a los campos intermedios de `dark.target` y `dark.targetSource`.
+
 Los perfiles guardados antes de este cambio conservan sus reglas. Antes de volver a enviar, verifica que produzcan los campos finales indicados abajo. Si utilizan únicamente campos intermedios como `dark.year.issued` o `dark.type.literal`, importa las nuevas plantillas y adapta las reglas locales, o selecciona la plantilla predeterminada. Se descartan los valores del grupo `dark` que ya existan en el XML de entrada.
 
 | Salida | Contenido |

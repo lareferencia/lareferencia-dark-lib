@@ -11,6 +11,17 @@ class UrlExtractionServiceTest {
 
     private final UrlExtractionService service = new UrlExtractionService();
 
+    @Test
+    void ignoresIntermediateUrlsAndLabels() throws Exception {
+        var metadata = new OAIRecordMetadata("id");
+        metadata.addFieldOcurrence("dark.target.raw", "https://example.org/raw");
+        metadata.addFieldOcurrence("dark.targetSource.raw", "OTHER");
+        metadata.addFieldOcurrence("dark.target", "https://example.org/final");
+        metadata.addFieldOcurrence("dark.targetSource", "DOI");
+        assertEquals(new UrlExtractionService.Selection("https://example.org/final",
+                UrlExtractionService.Source.DOI), service.read(metadata));
+    }
+
     private String target(OAIRecordMetadata metadata) throws Exception {
         DarkLevel1MetadataServiceTest.apply(metadata, null);
         return service.read(metadata).url();
