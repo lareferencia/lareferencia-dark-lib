@@ -58,9 +58,45 @@ Los perfiles guardados antes de este cambio conservan sus reglas. Antes de volve
 | `dark.identifier.doi`, `dark.identifier.handle`, `dark.identifier.ark`, `dark.identifier.urn` | Identificadores alternativos por esquema |
 | `dark.target` | URL de destino, fuera de los ocho campos bibliográficos |
 
-La regla **Seleccionar valores por prioridad** recorre los campos separados por comas hasta encontrar valores válidos. Solo escribe en un destino vacío. Las plantillas dan prioridad a la fecha de publicación, luego a la de creación y después a la genérica. XOAI también admite el año de edición y el año entre paréntesis en una cita. Los años contradictorios del grupo elegido se omiten. Las fechas administrativas y los derechos no determinan el año de publicación.
+La regla **Seleccionar valores por prioridad** recorre los campos separados por comas hasta encontrar valores válidos. Solo escribe en un destino vacío. Las plantillas dan prioridad a la fecha de publicación, luego a la de creación y después a la genérica. Las fechas administrativas y los derechos no determinan el año de publicación.
+
+#### Año de edición y de cita en XOAI
+
+Cuando faltan esas fechas, la plantilla L1 de XOAI busca primero el año de
+edición y después el año de la cita. Las reglas 51 y 52 extraen todos los años
+distintos que coinciden con sus expresiones, tanto en valores directos como
+bajo un idioma. La regla 55 elige el primer grupo con años válidos. Si ese
+grupo contiene años contradictorios, L1 omite `year` y detiene la búsqueda.
+
+| Edición | Cita | Año en L1 |
+|---|---|---|
+| `Año 2022`, `2022` | `Revista (2020)` | `2022` |
+| `Año 2022`, `Año 2019` | `Revista (2020)` | Se omite por ambigüedad |
+| `2022` | `Revista (2020)` | `2020`. Un número aislado no cumple el patrón de edición. |
+
+Si usas una copia guardada de la plantilla XOAI, compara las reglas con la
+versión incluida antes de editar el perfil. En las reglas 51 y 52 usa
+**Seleccionar valores por prioridad** con `selection = all`. Conserva los
+orígenes `dc.relation.citationedition` y `dc.identifier.citation`, los
+destinos `dark.year.edition` y `dark.year.citation`, las expresiones y
+el reemplazo `$1`. Retira las reglas 53 y 54 si solo repiten esas búsquedas
+con `.*`. Conserva la regla 55 con `selection = unique` y verifica la vista
+previa de L1. Las copias guardadas no se actualizan automáticamente.
+
+#### Tipos, derechos e idiomas
 
 Las reglas de equivalencia de tipos, derechos e idiomas se editan en cada plantilla. Los tipos locales completan las equivalencias comunes. Se conserva el tipo COAR declarado si es inequívoco. Las reglas de idioma convierten los códigos de tres letras cuando hay una equivalencia de dos letras.
+
+En las dos plantillas L1, la regla 132 selecciona el primer idioma y la 133
+escribe su equivalencia en `dark.language:value`. Si la fuente contiene
+`spa` y después `es`, el valor intermedio `dark.language.raw = es` ya no
+impide que L1 publique `"language": "es"`. La regla 134 conserva el primer
+código cuando no hay equivalencia, por ejemplo `und`.
+
+Si usas una copia guardada de XOAI o XOAI-OpenAIRE, revisa la regla 133
+**Normalizar códigos ISO 639 de tres letras**. Para aplicar la corrección,
+cambia solo el destino de `dark.language` a `dark.language:value` y comprueba
+el idioma en la vista previa de L1. El XML de L2 conserva su configuración.
 
 La petición al minter también requiere autoridad, URL de destino y XML L2. Para publicar un L1 sin autor o año, el minter y el resolver de destino deben admitir esos campos ausentes. La vista previa puede comprobarse antes de habilitar la publicación en ese destino.
 

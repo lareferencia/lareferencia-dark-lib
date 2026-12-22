@@ -543,7 +543,7 @@
         "className": "org.lareferencia.core.worker.validation.transformer.FieldContentTranslateRule",
         "configuration": {
           "testFieldName": "dark.language.primary",
-          "writeFieldName": "dark.language",
+          "writeFieldName": "dark.language:value",
           "replaceOccurrence": false,
           "testValueAsPrefix": false,
           "translationArray": [

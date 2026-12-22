@@ -2,6 +2,8 @@ package org.lareferencia.contrib.dark.services;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 
 import java.util.List;
@@ -24,13 +26,17 @@ class DarkLevel1MetadataServiceTest {
     }
 
     static void apply(OAIRecordMetadata metadata, String origin) throws Exception {
+        apply(metadata, origin, "xoai");
+    }
+
+    private static void apply(OAIRecordMetadata metadata, String origin, String schema) throws Exception {
         var profile = profiles();
         var network = new org.lareferencia.core.domain.Network();
         network.setOriginURL(origin);
         var snapshot = new org.lareferencia.core.metadata.SnapshotMetadata(1L);
         snapshot.setNetwork(network);
         var record = org.lareferencia.core.repository.catalog.OAIRecord.create(metadata.getIdentifier(), null, "hash", false);
-        profile.apply(profile.packaged("xoai"), snapshot, record, metadata);
+        profile.apply(profile.packaged(schema), snapshot, record, metadata);
     }
 
     private Map<String, Object> transform(OAIRecordMetadata metadata) throws Exception {
@@ -38,6 +44,27 @@ class DarkLevel1MetadataServiceTest {
         return service.readTransformedMetadata(metadata);
     }
 
+
+    @ParameterizedTest
+    @CsvSource({
+            "xoai,          dc.title.none,          spa, es, es",
+            "xoai_openaire, datacite.titles.title, spa, es, es",
+            "xoai,          dc.title.none,          por, pt, pt",
+            "xoai_openaire, datacite.titles.title, und, es, und"
+    })
+    void normalizesTheFirstLanguageEvenWhenItsTranslationIsAlsoInTheSource(
+            String schema, String titleField, String first, String second, String expected) throws Exception {
+        var metadata = new OAIRecordMetadata("oai:languages");
+        metadata.addFieldOcurrence(titleField, "Atlas");
+        metadata.addFieldOcurrence("dc.language", first);
+        metadata.addFieldOcurrence("dc.language", second);
+
+        apply(metadata, null, schema);
+
+        assertEquals(List.of(first, second), metadata.getFieldOcurrences("dark.language.raw:value"));
+        assertEquals(List.of(expected), metadata.getFieldOcurrences("dark.language:value"));
+        assertEquals(expected, service.readTransformedMetadata(metadata).get("language"));
+    }
 
     @Test
     void prefersCoarAndSkipsUnknownTypesAndLocalIdentifiers() throws Exception {
@@ -195,6 +222,74 @@ class DarkLevel1MetadataServiceTest {
         metadata.addFieldOcurrence("dc.date.issued", "2020");
         metadata.addFieldOcurrence("dc.date.created", "2008");
         assertEquals(Map.of("title", "Real"), transform(metadata));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "dc.relation.citationedition,    Año 2022,       dark.year.edition",
+            "dc.relation.citationedition.es, Año 2022,       dark.year.edition",
+            "dc.identifier.citation,         Revista (2022), dark.year.citation",
+            "dc.identifier.citation.es,      Revista (2022), dark.year.citation"
+    })
+    void aBareYearInTheSourceDoesNotSuppressAnExtractedYear(
+            String source, String text, String destination) throws Exception {
+        var metadata = new OAIRecordMetadata("oai:year");
+        metadata.addFieldOcurrence("dc.title", "Atlas");
+        metadata.addFieldOcurrence(source, text);
+        metadata.addFieldOcurrence(source, "2022");
+
+        assertEquals(2022, transform(metadata).get("year"));
+        assertEquals(List.of("2022"), metadata.getFieldOcurrences(destination));
+    }
+
+    @Test
+    void extractsEachYearOnceAndPrefersEditionOverCitation() throws Exception {
+        var metadata = new OAIRecordMetadata("oai:edition");
+        metadata.addFieldOcurrence("dc.title", "Atlas");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "Año 2022");
+        metadata.addFieldOcurrence("dc.relation.citationedition.es", "Año 2022");
+        metadata.addFieldOcurrence("dc.identifier.citation.es", "Revista (2020)");
+
+        assertEquals(2022, transform(metadata).get("year"));
+        assertEquals(List.of("2022"), metadata.getFieldOcurrences("dark.year.edition"));
+        assertEquals(List.of("2020"), metadata.getFieldOcurrences("dark.year.citation"));
+    }
+
+    @Test
+    void aRepeatedEditionYearDoesNotLetAnOlderCitationOverrideIt() throws Exception {
+        var metadata = new OAIRecordMetadata("oai:edition-priority");
+        metadata.addFieldOcurrence("dc.title", "Atlas");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "Año 2022");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "2022");
+        metadata.addFieldOcurrence("dc.identifier.citation", "Revista (2020)");
+
+        assertEquals(2022, transform(metadata).get("year"));
+    }
+
+    @Test
+    void conflictingEditionsBlockFallbackToTheCitation() throws Exception {
+        var metadata = new OAIRecordMetadata("oai:conflict");
+        metadata.addFieldOcurrence("dc.title", "Atlas");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "Año 2022");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "2022");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "Año 2019");
+        metadata.addFieldOcurrence("dc.identifier.citation", "Revista (2020)");
+
+        assertFalse(transform(metadata).containsKey("year"));
+        assertEquals(List.of("2022", "2019"), metadata.getFieldOcurrences("dark.year.edition"));
+    }
+
+    @Test
+    void publicationDateStillTakesPrecedenceAndBareNumbersAreNotEditions() throws Exception {
+        var metadata = new OAIRecordMetadata("oai:issued");
+        metadata.addFieldOcurrence("dc.title", "Atlas");
+        metadata.addFieldOcurrence("dc.date.issued", "2017");
+        metadata.addFieldOcurrence("dc.relation.citationedition", "2022");
+        metadata.addFieldOcurrence("dc.identifier.citation", "Revista (2020)");
+
+        assertEquals(2017, transform(metadata).get("year"));
+        assertEquals(List.of(), metadata.getFieldOcurrences("dark.year.edition"));
+        assertEquals(List.of("2020"), metadata.getFieldOcurrences("dark.year.citation"));
     }
 
     @Test

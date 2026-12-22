@@ -126,49 +126,25 @@
       {
         "name": "Recuperar el año de la edición",
         "runOrder": 51,
-        "className": "org.lareferencia.core.worker.validation.transformer.RegexTranslateRule",
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
         "configuration": {
           "sourceFieldName": "dc.relation.citationedition",
           "targetFieldName": "dark.year.edition",
           "regexSearch": "(?isu)^(?:(?!\\d{4}).)*?\\bAño\\s+((?:19|20)\\d{2})\\b(?!.*\\d{4}).*$",
           "regexReplace": "$1",
-          "removeMatchingOccurrences": false
+          "selection": "all"
         }
       },
       {
         "name": "Recuperar el año entre paréntesis de la cita",
         "runOrder": 52,
-        "className": "org.lareferencia.core.worker.validation.transformer.RegexTranslateRule",
+        "className": "org.lareferencia.core.worker.validation.transformer.SelectFieldValuesRule",
         "configuration": {
           "sourceFieldName": "dc.identifier.citation",
           "targetFieldName": "dark.year.citation",
           "regexSearch": "(?s)^(?:(?!\\d{4}).)*?\\(((?:19|20)\\d{2})\\)(?!.*\\d{4}).*$",
           "regexReplace": "$1",
-          "removeMatchingOccurrences": false
-        }
-      },
-      {
-        "name": "Recuperar el año de la edición con nivel de idioma",
-        "runOrder": 53,
-        "className": "org.lareferencia.core.worker.validation.transformer.RegexTranslateRule",
-        "configuration": {
-          "sourceFieldName": "dc.relation.citationedition.*",
-          "targetFieldName": "dark.year.edition",
-          "regexSearch": "(?isu)^(?:(?!\\d{4}).)*?\\bAño\\s+((?:19|20)\\d{2})\\b(?!.*\\d{4}).*$",
-          "regexReplace": "$1",
-          "removeMatchingOccurrences": false
-        }
-      },
-      {
-        "name": "Recuperar el año entre paréntesis de la cita con nivel de idioma",
-        "runOrder": 54,
-        "className": "org.lareferencia.core.worker.validation.transformer.RegexTranslateRule",
-        "configuration": {
-          "sourceFieldName": "dc.identifier.citation.*",
-          "targetFieldName": "dark.year.citation",
-          "regexSearch": "(?s)^(?:(?!\\d{4}).)*?\\(((?:19|20)\\d{2})\\)(?!.*\\d{4}).*$",
-          "regexReplace": "$1",
-          "removeMatchingOccurrences": false
+          "selection": "all"
         }
       },
       {
@@ -672,7 +648,7 @@
         "className": "org.lareferencia.core.worker.validation.transformer.FieldContentTranslateRule",
         "configuration": {
           "testFieldName": "dark.language.primary",
-          "writeFieldName": "dark.language",
+          "writeFieldName": "dark.language:value",
           "replaceOccurrence": false,
           "testValueAsPrefix": false,
           "translationArray": [
