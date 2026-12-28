@@ -8,8 +8,9 @@ Provides integration with the dARK v1 service for reserving ARKs, staging Level 
 and original metadata, reconciling remote state, and publishing confirmed ARKs
 into harvested records.
 
-Level 1 authors are read from `dc.creator`, with `dc.contributor.author` as a
-fallback. Values formatted as `Name|||ORCID` are sent as `Name`.
+The bundled templates prepare Level 1 metadata from a copy of the stored XML.
+Only the title is required among the bibliographic fields. Custom profiles
+control author selection and formatting.
 
 ### Añadir el ARK publicado al XML cosechado
 
@@ -19,21 +20,99 @@ La regla consulta `dark_tracking_record` por el atributo `ark_naan` de la red y 
 
 ### Elegir el transformador L1
 
-Si no eliges un transformador L1, el cosechador usa el mapeo integrado. Solo exige un título con contenido para previsualizar y enviar el L1. Incluye los autores y el año cuando puede extraerlos del registro.
+Cuando no hay un perfil seleccionado, dARK ejecuta la plantilla incluida para el formato almacenado de la red. Usa [dARK L1 XOAI](src/main/resources/transformers/dark-l1-base-v1.json) para `xoai` y [dARK L1 XOAI-OpenAIRE](src/main/resources/transformers/dark-l1-xoai-openaire.json) para `xoai_openaire`. Ambos formatos usan el mismo motor que los perfiles importados.
 
-Para personalizar el mapeo, importa [dARK L1 · Base v1](src/main/resources/transformers/dark-l1-base-v1.json) desde **Transformadores** en el admin. Abre **Identificadores dARK → Configuración del minter**, pulsa **Editar**, elige el **Transformador L1** y guarda. También puedes clonar la plantilla y ajustar las reglas a los metadatos de tu instalación.
+En **Identificadores dARK → Configuración → Plantillas incluidas** puedes descargar el JSON o elegir **Abrir en Transformadores**. El editor abre una copia en otra pestaña. **Guardar** crea el perfil con todas sus reglas y **Cancelar** descarta el borrador. Asígnala por formato o como excepción de una red. La excepción tiene prioridad sobre el perfil del formato, la selección general de **Configuración avanzada** y la plantilla incluida, en ese orden. Elegir la configuración del formato elimina la excepción. La evaluación permite probar otro perfil sin guardar cambios.
 
-La vista previa y el envío aplican las mismas reglas a una copia XOAI del registro de origen. El XML L2 y el identificador de seguimiento se conservan. El perfil base recoge título, autorías explícitas, fechas, tipo y derechos. El único campo bibliográfico obligatorio del perfil es un título con contenido. Las fechas se evalúan por orden de publicación, creación y fecha genérica. Si el grupo elegido contiene años distintos, se omite el año. El tipo admite una URI COAR, una equivalencia conocida o un literal local.
+Debajo de **Formato de salida de L2**, la sección **Agregar el ARK publicado a los registros** ofrece la plantilla **dARK Enrichment**. Guarda una copia en Transformadores y asígnala como transformador principal o secundario en cada fuente que quieras enriquecer. Durante la transformación, la regla consulta el seguimiento local por NAAN e identificador OAI y añade el ARK publicado a `dc.identifier.dark` por defecto, sin duplicarlo. Si se publica después, ejecuta una validación y transformación completa para incluir los registros cuyo XML no cambió.
 
-Las reglas de un transformador elegido deben escribir el título en `dark.title`. Para personalizar la plantilla, las autorías van en `dark.author` y los derechos en `dark.rights`. Las reglas de fecha agrupan los valores en `dark.year.issued`, `dark.year.created` y `dark.year.generic`. Las de tipo usan `dark.type.declared` para un concepto COAR de origen, `dark.type.mapped` para una equivalencia del diccionario y `dark.type.literal` para el texto del repositorio.
+### Salida de L2
+
+La conexión, L1, L2 y la configuración avanzada se editan por separado. Pulsa **Editar** en el bloque correspondiente y elige **Guardar** o **Cancelar** antes de editar otro bloque.
+
+En **Formato de salida de L2**, cada fila muestra el formato de origen, el formato de envío y las conversiones disponibles para todas las fuentes de ese origen. Si no hay conversiones disponibles, se muestra el formato original sin selector. **Conservar original** mantiene el XML almacenado y su esquema. Puedes elegir un crosswalk bibliográfico directo instalado para cada formato de origen. La conversión parte del XML almacenado, independientemente de las reglas L1. El campo `metadata_schema` identifica el formato enviado. El antiguo ajuste `dark.metadata.schema` se ignora.
+
+El crosswalk `xoai_openaire2xoai.xsl` convierte XOAI-OpenAIRE a XOAI de DSpace mediante `dim2xoai.xsl`. Conserva las etiquetas de idioma y las repeticiones. Los valores sin equivalente DC se almacenan en campos planos del esquema local, por ejemplo `local.creator.identifier`. Las dos estructuras de archivo usan `dc.relation.haspart`, `dc.format.mimetype` y `dc.rights.access`. La fuente y sus datos de paginación se guardan en `dc.source` y sus calificadores, el financiador en `dc.description.sponsorship`, la URI del proyecto en `dc.relation.project` y el tipo general en `dc.type.general`. OAI-DC exporta los campos DC sin sus calificadores y omite el esquema local. Los campos desconocidos conservan la ruta original aplanada. Se pierde la asociación entre los identificadores y cada autor, y también entre los datos de cada archivo o financiación. Para conservar esas relaciones, elige el original.
+
+Al elegir una conversión, compara los dos XML en la vista previa y evalúa la colección antes del envío. Una conversión puede omitir campos y cambiar el hash del depósito. Si falla, la preparación del registro falla. Para volver al XML almacenado selecciona **Conservar original**.
+
+### Salida del transformador
+
+Desde RC7, las rutas simples de origen incluyen valores directos y descendientes. La plantilla **dARK L1 XOAI** usa `dc.title:value`, `dc.date:value` y `dc.type:value` para los valores directos. Así prioriza el título principal, evita usar la fecha de ingreso como año de publicación y deja las versiones fuera del tipo documental. Las rutas específicas conservan su prioridad.
+
+Las copias de la plantilla guardadas en Transformadores no se actualizan automáticamente. Si usas una copia anterior, revisa los tres orígenes generales en las reglas 10, 50 y 70 y comprueba la vista previa de L1 antes de reanudar los depósitos.
+
+La salida de L1 y la URL de destino se leen solo en sus campos finales. Un valor de trabajo como `dark.author.raw` no impide escribir `dark.author` ni se envía como autor. Lo mismo se aplica a `dark.year.issued` frente a `dark.year` y a los campos intermedios de `dark.target` y `dark.targetSource`.
+
+Los perfiles guardados antes de este cambio conservan sus reglas. Antes de volver a enviar, verifica que produzcan los campos finales indicados abajo. Si utilizan únicamente campos intermedios como `dark.year.issued` o `dark.type.literal`, importa las nuevas plantillas y adapta las reglas locales, o selecciona la plantilla predeterminada. Se descartan los valores del grupo `dark` que ya existan en el XML de entrada.
+
+| Salida | Contenido |
+| --- | --- |
+| `dark.title` | Título obligatorio |
+| `dark.author` | Una ocurrencia por autor |
+| `dark.year` | Año de cuatro dígitos |
+| `dark.type` | URI del tipo documental COAR |
+| `dark.language` | Código de idioma |
+| `dark.publisher` | Editorial |
+| `dark.rights` | Derechos, preferentemente URI de acceso COAR |
+| `dark.identifier.doi`, `dark.identifier.handle`, `dark.identifier.ark`, `dark.identifier.urn` | Identificadores alternativos por esquema |
+| `dark.target` | URL de destino, fuera de los ocho campos bibliográficos |
+
+La regla **Seleccionar valores por prioridad** recorre los campos separados por comas hasta encontrar valores válidos. Solo escribe en un destino vacío. Las plantillas dan prioridad a la fecha de publicación, luego a la de creación y después a la genérica. Las fechas administrativas y los derechos no determinan el año de publicación.
+
+#### Año de edición y de cita en XOAI
+
+Cuando faltan esas fechas, la plantilla L1 de XOAI busca primero el año de
+edición y después el año de la cita. Las reglas 51 y 52 extraen todos los años
+distintos que coinciden con sus expresiones, tanto en valores directos como
+bajo un idioma. La regla 55 elige el primer grupo con años válidos. Si ese
+grupo contiene años contradictorios, L1 omite `year` y detiene la búsqueda.
+
+| Edición | Cita | Año en L1 |
+|---|---|---|
+| `Año 2022`, `2022` | `Revista (2020)` | `2022` |
+| `Año 2022`, `Año 2019` | `Revista (2020)` | Se omite por ambigüedad |
+| `2022` | `Revista (2020)` | `2020`. Un número aislado no cumple el patrón de edición. |
+
+Si usas una copia guardada de la plantilla XOAI, compara las reglas con la
+versión incluida antes de editar el perfil. En las reglas 51 y 52 usa
+**Seleccionar valores por prioridad** con `selection = all`. Conserva los
+orígenes `dc.relation.citationedition` y `dc.identifier.citation`, los
+destinos `dark.year.edition` y `dark.year.citation`, las expresiones y
+el reemplazo `$1`. Retira las reglas 53 y 54 si solo repiten esas búsquedas
+con `.*`. Conserva la regla 55 con `selection = unique` y verifica la vista
+previa de L1. Las copias guardadas no se actualizan automáticamente.
+
+#### Tipos, derechos e idiomas
+
+Las reglas de equivalencia de tipos, derechos e idiomas se editan en cada plantilla. Los tipos locales completan las equivalencias comunes. Se conserva el tipo COAR declarado si es inequívoco. Las reglas de idioma convierten los códigos de tres letras cuando hay una equivalencia de dos letras.
+
+En las dos plantillas L1, la regla 132 selecciona el primer idioma y la 133
+escribe su equivalencia en `dark.language:value`. Si la fuente contiene
+`spa` y después `es`, el valor intermedio `dark.language.raw = es` ya no
+impide que L1 publique `"language": "es"`. La regla 134 conserva el primer
+código cuando no hay equivalencia, por ejemplo `und`.
+
+Si usas una copia guardada de XOAI o XOAI-OpenAIRE, revisa la regla 133
+**Normalizar códigos ISO 639 de tres letras**. Para aplicar la corrección,
+cambia solo el destino de `dark.language` a `dark.language:value` y comprueba
+el idioma en la vista previa de L1. El XML de L2 conserva su configuración.
 
 La petición al minter también requiere autoridad, URL de destino y XML L2. Para publicar un L1 sin autor o año, el minter y el resolver de destino deben admitir esos campos ausentes. La vista previa puede comprobarse antes de habilitar la publicación en ese destino.
 
+### Selección de la URL de destino
+
+El perfil L1 puede escribir una o más URL en `dark.target`. Se utiliza la primera URL HTTP o HTTPS válida con host. Cuando un perfil personalizado no produce una URL válida, la plantilla del formato recupera el destino en otra copia del XML original.
+
+Si falta un destino válido, la vista previa, la evaluación y el envío recuperan las URL originales de `dc.identifier` y sus calificadores o de los identificadores DataCite de OpenAIRE, incluso si las reglas movieron esos campos. Se priorizan las rutas de registro (`/handle/`, `/items/`, `/article/view/`, `/id/eprint/`, `/record/`), luego el host de la fuente OAI, los resolutores Handle, DOI y finalmente cualquier otra URL HTTP o HTTPS. En cada grupo gana la primera coincidencia. La ruta es una heurística y puede corresponder a otro dominio. La selección se realiza localmente, sin consultar los enlaces.
+
+La evaluación cuenta un criterio por registro apto. Los registros sin destino se incluyen en los motivos de fallo. Un cambio de destino puede producir una actualización en el próximo envío.
+
 ### Evaluar una colección antes del minting
 
-En **Identificadores dARK → Evaluación de colecciones**, elige una red para ver su última cosecha terminada y el número de registros activos. Puedes probar el mapeo integrado o elegir un transformador distinto del guardado en **Configuración**. La evaluación usa la preparación del envío sobre el catálogo completo, incluidos registros sin seguimiento. Se ejecuta en segundo plano y no reserva ARKs ni modifica la configuración.
+En **Identificadores dARK → Evaluación de colecciones**, elige una red para ver su última cosecha terminada y el número de registros activos. Puedes probar la plantilla predeterminada del formato o elegir un transformador distinto del guardado en **Configuración**. La evaluación usa la preparación del envío sobre el catálogo completo, incluidos registros sin seguimiento. Se ejecuta en segundo plano y no reserva ARKs ni modifica la configuración.
 
-El resultado incluye el porcentaje preparable, el primer motivo de fallo de cada registro y hasta cinco identificadores OAI por motivo. La cobertura de autores, año, tipo y derechos se calcula sobre los preparables. **Gestión de ARKs** reúne las acciones sobre ARKs existentes. El enlace de una evaluación permite volver a su resultado mientras siga en la memoria del cosechador.
+El resultado incluye el porcentaje preparable, el primer motivo de fallo de cada registro y hasta cinco identificadores OAI por motivo. La cobertura de los ocho campos bibliográficos se calcula sobre los preparables. **Gestión de ARKs** reúne las acciones sobre ARKs existentes. El enlace de una evaluación permite volver a su resultado mientras siga en la memoria del cosechador.
 
 The worker settings use nested configuration:
 

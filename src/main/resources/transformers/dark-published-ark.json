@@ -3,7 +3,7 @@
   "version": 1,
   "kind": "transformer",
   "configuration": {
-    "name": "dARK · ARK publicado",
+    "name": "dARK Enrichment",
     "description": "Incorpora al XML cosechado el ARK publicado en el seguimiento local de la red.",
     "rules": [
       {

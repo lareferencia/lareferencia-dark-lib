@@ -235,17 +235,14 @@ class DarkAttemptRecoveryTest {
         setField(worker, "snapshotMetadata", mock(SnapshotMetadata.class));
         setField(worker, "currentArkNaan", "12345");
         setField(worker, "currentSourceMetadataSchema", "xoai");
-        setField(worker, "currentTargetMetadataSchema", "xoai");
         var metadata = mock(IMetadataStore.class);
         when(metadata.getMetadata(any(), any())).thenReturn("<metadata/>");
         setField(worker, "metadataStore", metadata);
-        var transform = mock(DarkOriginalMetadataTransformerService.class);
-        when(transform.transformForMinter(any(), any(), any(), any(), any())).thenReturn("<metadata/>");
         var urls = mock(UrlExtractionService.class);
-        when(urls.extractBestUrl(any())).thenReturn("https://example.org/item");
+        when(urls.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org/item", UrlExtractionService.Source.OTHER));
         var level1 = mock(DarkLevel1MetadataService.class);
-        setField(worker, "level1MetadataService", level1);
-        setField(worker, "payloads", new DarkStagePayloadService(properties, transform, urls, level1,
+        setField(worker, "l1Profile", new DarkStagePayloadService.Profile(mock(org.lareferencia.core.worker.validation.ITransformer.class), null));
+        setField(worker, "payloads", new DarkStagePayloadService(properties, urls, level1,
                 mock(DarkL1TransformerService.class)));
         var item = OAIRecord.create(OAI, null, "source-hash", false);
         new TransactionTemplate(transactions).executeWithoutResult(page -> {

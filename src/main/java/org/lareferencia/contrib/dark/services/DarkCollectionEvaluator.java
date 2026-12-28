@@ -23,13 +23,15 @@ import org.springframework.stereotype.Service;
 /** Evaluates local deposit preparation for a fixed harvest and profile. */
 @Service
 public class DarkCollectionEvaluator {
-    private static final List<String> FIELDS = List.of("authors", "year", "resource_type", "rights");
+    private static final List<String> FIELDS = List.of("title", "authors", "year", "resource_type",
+            "language", "publisher", "rights", "alternate_identifiers");
     private static final int EXAMPLES_PER_REASON = 5;
 
     public record Source(SnapshotMetadata snapshot, String sourceSchema, CatalogRecordPaginator pages) {}
     public record Example(String oaiId, String detail) {}
     public record Failure(Reason reason, long count, List<Example> examples) {}
-    public record Report(long processed, long ready, Map<String, Long> coverage, List<Failure> failures) {}
+    public record Report(long processed, long ready, Map<String, Long> coverage, List<Failure> failures,
+            Map<UrlExtractionService.Source, Long> targetSources) {}
 
     private final ISnapshotStore snapshots;
     private final CatalogDatabaseManager catalog;
@@ -52,9 +54,9 @@ public class DarkCollectionEvaluator {
         return new Source(snapshot, network.getMetadataStoreSchema(), pages);
     }
 
-    public void evaluate(Source source, Long transformerId, String targetSchema, Consumer<Report> progress) {
-        var profile = payloads.loadProfile(transformerId);
-        var format = payloads.depositFormat(profile, source.sourceSchema(), targetSchema);
+    public void evaluate(Source source, Long transformerId, Consumer<Report> progress) {
+        var profile = payloads.loadProfile(transformerId, source.sourceSchema());
+        var format = payloads.depositFormat(source.sourceSchema());
         var tally = new Tally();
         var pages = source.pages();
         int pageCount = pages.getTotalPages();
@@ -65,8 +67,8 @@ public class DarkCollectionEvaluator {
                     if (original == null || original.isBlank()) {
                         throw new DarkPreparationException(Reason.SOURCE_METADATA, "Original metadata is missing");
                     }
-                    var request = payloads.prepare(profile, source.snapshot(), record, original, format);
-                    tally.accept(request.getMinimalMetadata());
+                    var prepared = payloads.prepare(profile, source.snapshot(), record, original, format);
+                    tally.accept(prepared.request().getMinimalMetadata(), prepared.source());
                 } catch (Exception e) {
                     tally.reject(record.getIdentifier(), e);
                 }
@@ -94,6 +96,7 @@ public class DarkCollectionEvaluator {
         long processed;
         long ready;
         final Map<String, Long> coverage = new LinkedHashMap<>();
+        final Map<UrlExtractionService.Source, Long> sources = new EnumMap<>(UrlExtractionService.Source.class);
         final Map<Reason, Long> counts = new EnumMap<>(Reason.class);
         final Map<Reason, List<Example>> examples = new EnumMap<>(Reason.class);
 
@@ -101,7 +104,8 @@ public class DarkCollectionEvaluator {
             FIELDS.forEach(field -> coverage.put(field, 0L));
         }
 
-        void accept(Map<String, Object> fields) {
+        void accept(Map<String, Object> fields, UrlExtractionService.Source source) {
+            sources.merge(source, 1L, Long::sum);
             processed++;
             ready++;
             for (String field : FIELDS) {
@@ -123,7 +127,7 @@ public class DarkCollectionEvaluator {
         Report report() {
             return new Report(processed, ready, Map.copyOf(coverage), counts.entrySet().stream()
                     .map(entry -> new Failure(entry.getKey(), entry.getValue(), List.copyOf(examples.get(entry.getKey()))))
-                    .toList());
+                    .toList(), Map.copyOf(sources));
         }
     }
 }
