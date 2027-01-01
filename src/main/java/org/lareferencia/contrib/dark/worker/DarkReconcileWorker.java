@@ -210,7 +210,12 @@ public class DarkReconcileWorker extends BaseBatchWorker<DarkTrackingRecord, Net
         record.setState(remoteState.toTrackingState());
         record.setLastReconciledAt(LocalDateTime.now());
         // A state read cannot prove which metadata payload was accepted after a lost PUT response.
-        if (!darkErrorCodec.hasUnknownOutcome(record.getLastError())) record.setLastError(null);
+        if (record.getLastError() != null && !darkErrorCodec.hasUnknownOutcome(record.getLastError())) {
+            // The source hash may describe a failed attempt. Recheck the confirmed
+            // payload on the next stage before trusting this source again.
+            record.setSourceMetadataHash(null);
+            record.setLastError(null);
+        }
         if (remoteState == DarkRemoteState.PUBLISHED && record.getPublishedAt() == null) {
             record.setPublishedAt(LocalDateTime.now());
         }

@@ -100,6 +100,8 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     private SnapshotMetadata snapshotMetadata;
     private String currentArkNaan;
     private String currentSourceMetadataSchema;
+    private Map<String, DarkTrackingRecord> pageTracking;
+    private int runSkippedBySource;
     private final List<DarkStageCandidate> recordsToReserve = new ArrayList<>();
     private final List<DarkStageCandidate> recordsToStage = new ArrayList<>();
     private int pageProcessed;
@@ -175,6 +177,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 darkProperties.getStagePageSize(),
                 darkProperties.getStageMaxPagesPerRun() == 0 ? "all" : darkProperties.getStageMaxPagesPerRun(),
                 darkProperties.getReserveBatchSize())
+                + " | incremental=" + isIncremental()
                 + String.format(" | schema=%s | mapping=%s | build=%s | source=%s",
                 currentSourceMetadataSchema,
                 profileId == null ? "packaged-" + currentSourceMetadataSchema : "transformer-" + profileId,
@@ -191,6 +194,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     @Override
     public void prePage() {
         darkTrackingRepository.lockWorkerPage(currentArkNaan);
+        pageTracking = null;
         recordsToReserve.clear();
         recordsToStage.clear();
         pageProcessed = 0;
@@ -206,12 +210,23 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     }
 
     @Override
+    protected void preparePageItems(List<OAIRecord> items) {
+        var ids = items.stream().map(OAIRecord::getIdentifier).toList();
+        pageTracking = new HashMap<>();
+        for (var row : darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn(currentArkNaan, ids)) {
+            pageTracking.put(row.getOaiId(), row);
+        }
+    }
+
+    @Override
     public void processItem(OAIRecord record) {
         pageProcessed++;
         runProcessed++;
 
-        Optional<DarkTrackingRecord> existing = darkTrackingRepository.findById(trackingId(record.getIdentifier()));
-        DarkTrackingRecord existingRecord = existing.orElse(null);
+        // A missing key in a loaded page is a new record, not a reason to query again.
+        DarkTrackingRecord existingRecord = pageTracking == null
+                ? darkTrackingRepository.findById(trackingId(record.getIdentifier())).orElse(null)
+                : pageTracking.get(record.getIdentifier());
 
         if (!isManualCommand() && existingRecord != null && existingRecord.hasArk()
                 && darkErrorCodec.hasUnknownOutcome(existingRecord.getLastError())) {
@@ -232,6 +247,13 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
         if (existingRecord != null && !existingRecord.hasArk()) {
             var pending = darkErrorCodec.readPendingReservation(existingRecord.getLastError());
             if (pending != null && !pending.due(Instant.now(), darkProperties)) return;
+        }
+
+        if (isIncremental() && !isManualCommand() && confirmedSourceMatches(record, existingRecord)) {
+            pageSkippedUnchanged++;
+            runSkippedUnchanged++;
+            runSkippedBySource++;
+            return;
         }
 
         DarkStageCandidate candidate;
@@ -288,16 +310,30 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
             return;
         }
 
+        // A conversion may produce the same deposit from different source XML.
+        if (confirmedDeposit(existingRecord)
+                && !Objects.equals(record.getOriginalMetadataHash(), existingRecord.getSourceMetadataHash())) {
+            existingRecord.setSourceMetadataHash(record.getOriginalMetadataHash());
+            applySourceProvenance(existingRecord);
+            darkTrackingRepository.save(existingRecord);
+        }
         pageSkippedUnchanged++;
         runSkippedUnchanged++;
         logger.debug("DARK stage skipping record {} because tracking is up to date for ARK {}", candidate.getOaiId(), existingRecord.getArk());
     }
 
-    private boolean requiresStage(DarkTrackingState state) {
-        return state == null
-                || state == DarkTrackingState.RESERVED
-                || state == DarkTrackingState.UPDATE
-                || state == DarkTrackingState.ERROR;
+    private boolean confirmedSourceMatches(OAIRecord record, DarkTrackingRecord tracked) {
+        String hash = record.getOriginalMetadataHash();
+        return tracked != null && confirmedDeposit(tracked)
+                && tracked.getSourceNetworkId() != null
+                && tracked.getSourceNetworkId().equals(runningContext.getNetwork().getId())
+                && hash != null && !hash.isBlank() && hash.equals(tracked.getSourceMetadataHash());
+    }
+
+    private boolean confirmedDeposit(DarkTrackingRecord tracked) {
+        return tracked.hasArk() && tracked.getLastError() == null && tracked.getLastStagedAt() != null
+                && tracked.getStagePayloadHash() != null && !tracked.getStagePayloadHash().isBlank()
+                && (tracked.getState() == DarkTrackingState.DRAFT || tracked.getState() == DarkTrackingState.PUBLISHED);
     }
 
     private DarkStageCandidate prepareStageCandidate(OAIRecord record, DarkTrackingRecord existingRecord) throws Exception {
@@ -366,7 +402,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 runStageSuccesses,
                 runErrors,
                 runReserveFailures,
-                runStageFailures));
+                runStageFailures) + " | skippedBySource=" + runSkippedBySource);
         if (snapshotMetadata != null) {
             catalogDatabaseManager.closeDataSource(snapshotMetadata.getSnapshotId());
         }
@@ -418,6 +454,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
                 rows.put(row.getOaiId(), row);
         }
         if (rows.isEmpty()) return;
+        pageTracking = rows;
         var catalog = CatalogRecordPaginator.readOnly(snapshotMetadata, catalogDatabaseManager, List.copyOf(rows.keySet()));
         catalog.setPageSize(rows.size());
         var records = catalog.nextPage().getContent();
@@ -885,6 +922,7 @@ public class DarkStageWorker extends BaseBatchWorker<OAIRecord, NetworkRunningCo
     }
 
     private void resetRunCounters() {
+        runSkippedBySource = 0;
         runProcessed = 0;
         runQueuedForReserve = 0;
         runQueuedForStage = 0;

@@ -147,23 +147,28 @@ public class CatalogRecordPaginator implements IPaginator<OAIRecord> {
         }
     }
 
+    String pageSql() {
+        // Most records are active. Let SQLite walk the ID index in order instead
+        // of sorting all active rows from idx_deleted for every page. Selected
+        // records already have a selective identifier lookup.
+        String filter = selectedOaiIds.isEmpty() ? "likely(deleted = 0)" : "deleted = 0" + selectedClause();
+        return """
+                SELECT id, identifier, datestamp, original_metadata_hash, deleted
+                FROM oai_record
+                WHERE %s%s
+                ORDER BY id
+                LIMIT ?
+                """.formatted(filter, lastId == null ? "" : " AND id > ?");
+    }
+
     private List<OAIRecord> queryPage(int size) {
         if (dataSource == null) {
             return List.of();
         }
 
         List<OAIRecord> records = new ArrayList<>();
-        String sql = """
-                SELECT id, identifier, datestamp, original_metadata_hash, deleted
-                FROM oai_record
-                WHERE deleted = 0
-                %s
-                ORDER BY id
-                LIMIT ?
-                """.formatted(selectedClause() + (lastId == null ? "" : " AND id > ?"));
-
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
+             PreparedStatement statement = connection.prepareStatement(pageSql())) {
             int nextParameter = bindSelectedOaiIds(statement, 1);
             if (lastId != null) statement.setString(nextParameter++, lastId);
             statement.setInt(nextParameter, size);

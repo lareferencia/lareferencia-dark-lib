@@ -127,6 +127,32 @@ dark.reconcile.page-size=100
 Set `dark.stage.max-pages-per-run=1` for a bounded first deployment; `0` means
 unlimited. See [`tools/README.md`](tools/README.md) for the current mock API.
 
+### Incremental and full staging
+
+The supplied `dark.actions.xml` enables incremental scheduled runs for
+`DARK_STAGE_ACTION`. Both modes read tracking rows by NAAN and OAI identifiers
+once per catalog page. Reservations, retries and individual sends still
+record their own attempts and results.
+
+Incremental staging skips XML retrieval and L1/L2 preparation for a confirmed
+`DRAFT` or `PUBLISHED` deposit from the same network with a matching source
+hash, an ARK, a staging timestamp, a payload hash and no outstanding error.
+The final log reports these skips in `skippedBySource`. Reconciliation still
+checks pending remote states separately. A remote status alone cannot confirm
+the payload of a failed attempt.
+
+Run the network action with **Incremental** unchecked after changing L1 rules,
+URL selection, L2 conversion or the deposit format. Set `dark.stage.max-pages-per-run`
+to `0` for the whole collection. A full pass prepares the output again and
+compares the stored SHA-256 with the digest of the target URL, L1, outgoing L2,
+schema and media type. It does not force a new PUT for an unchanged confirmed
+deposit. Selecting individual ARKs in the admin still performs remote preflight.
+
+The hash uses UTF-8 JSON with object keys sorted at every depth. List order
+and L2 text are significant. Run a full pass when upgrading from a previous
+hash algorithm or when the source hashes of historical attempts are uncertain.
+See the [local IBICT pilot evidence](docs/evidence/ibict-stage-fingerprint-20261128.json).
+
 ## Importing legacy ARK mappings
 
 The administrative shell exposes `import-dark-legacy-csv` for mappings created
@@ -154,13 +180,6 @@ Without `--apply`, the command only validates the input and reports the rows it
 would import. Imported rows preserve their existing ARK and enter `UPDATE`
 state with no payload hash, so their first `DARK_STAGE_ACTION` sends the full
 metadata to dARK without reserving a new ARK.
-
-Scheduled staging compares a published record's stored SHA-256 with the digest
-of its target URL, Level 1 metadata, original metadata, deposit schema and
-media type. The hash uses UTF-8 JSON with object keys sorted at every depth.
-List order and original metadata text are significant. Records with a hash from
-the previous algorithm can be staged once again on their next scheduled run.
-See the [local IBICT pilot evidence](docs/evidence/ibict-stage-fingerprint-20261128.json).
 
 The importer extracts `ark_naan` from the ARK, maps the legacy dates to
 `created_at` and `updated_at`, and preserves `itemurl` as `target_url`. It

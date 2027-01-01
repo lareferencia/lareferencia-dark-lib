@@ -32,6 +32,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -94,6 +98,142 @@ class DarkStageWorkerTest {
         ReflectionTestUtils.setField(worker, "currentArkNaan", "12345");
         ReflectionTestUtils.setField(worker, "currentSourceMetadataSchema", "xoai");
         ReflectionTestUtils.setField(worker, "runningContext", new NetworkRunningContext(mockNetwork()));
+    }
+
+    private DarkTrackingRecord confirmed(OAIRecord source, DarkTrackingState state) {
+        var row = new DarkTrackingRecord();
+        row.setArkNaan("12345");
+        row.setOaiId(source.getIdentifier());
+        row.setArk("ark:12345/test");
+        row.setSourceNetworkId(42L);
+        row.setSourceMetadataHash(source.getOriginalMetadataHash());
+        row.setStagePayloadHash("confirmed");
+        row.setLastStagedAt(LocalDateTime.now());
+        row.setState(state);
+        return row;
+    }
+
+    @Test
+    void incrementalRunLoadsTrackingOncePerPageAndSkipsBeforeReadingXml() throws Exception {
+        var first = OAIRecord.create("first", null, "A", false);
+        var second = OAIRecord.create("second", null, "B", false);
+        var third = OAIRecord.create("third", null, "C", false);
+        var pages = mock(CatalogRecordPaginator.class);
+        when(pages.getStartingPage()).thenReturn(1);
+        when(pages.getTotalPages()).thenReturn(2);
+        when(pages.nextPage()).thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(first, second)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(third)));
+        when(darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn("12345", List.of("first", "second")))
+                .thenReturn(List.of(confirmed(second, DarkTrackingState.PUBLISHED), confirmed(first, DarkTrackingState.DRAFT)));
+        when(darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn("12345", List.of("third")))
+                .thenReturn(List.of(confirmed(third, DarkTrackingState.PUBLISHED)));
+
+        var stage = spy(worker);
+        doNothing().when(stage).preRun();
+        ReflectionTestUtils.setField(stage, "transactionManager", mock(org.springframework.transaction.PlatformTransactionManager.class));
+        stage.setPaginator(pages);
+        stage.setIncremental(true);
+        stage.run();
+
+        assertEquals(3, stage.getManualProgress().skipped());
+        verify(darkTrackingRepository, times(2)).findByIdArkNaanAndIdOaiIdIn(eq("12345"), any());
+        verify(darkTrackingRepository, never()).findById(any());
+        verify(darkTrackingRepository, never()).save(any());
+        verifyNoInteractions(metadataStore, urlExtractionService, level1MetadataService, darkMinterClient);
+    }
+
+    @Test
+    void incrementalPagePreparesNewChangedPendingAndUnconfirmedRecords() throws Exception {
+        worker.setIncremental(true);
+        var records = new java.util.ArrayList<OAIRecord>();
+        var rows = new java.util.ArrayList<DarkTrackingRecord>();
+        for (String id : List.of("new", "changed", "reserved", "update", "error", "otherNetwork",
+                "missingReceipt", "missingDigest", "failed", "blank")) {
+            var record = OAIRecord.create(id, null, id.equals("blank") ? "" : "hash", false);
+            records.add(record);
+            if (id.equals("new")) continue;
+            var row = confirmed(record, DarkTrackingState.PUBLISHED);
+            switch (id) {
+                case "changed" -> row.setSourceMetadataHash("old");
+                case "reserved" -> row.setState(DarkTrackingState.RESERVED);
+                case "update" -> row.setState(DarkTrackingState.UPDATE);
+                case "error" -> row.setState(DarkTrackingState.ERROR);
+                case "otherNetwork" -> row.setSourceNetworkId(99L);
+                case "missingReceipt" -> row.setLastStagedAt(null);
+                case "missingDigest" -> row.setStagePayloadHash(null);
+                case "failed" -> row.setLastError("failed attempt");
+            }
+            rows.add(row);
+        }
+        when(darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn(eq("12345"), any())).thenReturn(rows);
+        when(metadataStore.getMetadata(any(), any())).thenReturn("<metadata/>");
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any())).thenReturn(Map.of("title", "Test"));
+        worker.prePage();
+        worker.preparePageItems(records);
+        records.forEach(worker::processItem);
+        verify(metadataStore, times(records.size())).getMetadata(any(), any());
+        verify(darkTrackingRepository, never()).findById(any());
+        assertEquals(0, worker.getManualProgress().skipped());
+    }
+
+    @Test
+    void fullRunSendsChangedMappingOnceAndRefreshesEquivalentSourceWithoutAnotherPut() throws Exception {
+        var item = OAIRecord.create("mapped", null, "source", false);
+        var row = confirmed(item, DarkTrackingState.PUBLISHED);
+        String target = "https://example.org/mapped";
+        row.setStagePayloadHash(hashFor(Map.of("title", "Previous"), target));
+        when(darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn("12345", List.of("mapped"))).thenReturn(List.of(row));
+        when(darkTrackingRepository.findById(row.getId())).thenReturn(Optional.of(row));
+        when(metadataStore.getMetadata(any(), any())).thenReturn("<metadata/>");
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection(target, UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any())).thenReturn(Map.of("title", "Revised"));
+        var response = new ARKResponse();
+        response.setArk(row.getArk());
+        response.setState(DarkRemoteState.PUBLISHED);
+        when(darkMinterClient.stageArk(eq(row.getArk()), any(), any())).thenReturn(response);
+
+        worker.setIncremental(false);
+        worker.prePage();
+        worker.preparePageItems(List.of(item));
+        worker.processItem(item);
+        worker.postPage();
+        assertEquals(hashFor(Map.of("title", "Revised"), target), row.getStagePayloadHash());
+
+        worker.setIncremental(true);
+        var equivalent = OAIRecord.create("mapped", null, "other-source", false);
+        for (int pass = 0; pass < 2; pass++) {
+            worker.prePage();
+            worker.preparePageItems(List.of(equivalent));
+            worker.processItem(equivalent);
+            worker.postPage();
+        }
+        assertEquals("other-source", row.getSourceMetadataHash());
+        verify(metadataStore).getMetadata(any(), eq("other-source"));
+        verify(darkMinterClient).stageArk(eq(row.getArk()), any(), any());
+    }
+
+    @Test
+    void manualSelectionAlwaysChecksRemoteStateEvenWithMatchingSource() throws Exception {
+        var item = OAIRecord.create("manual", null, "hash", false);
+        var row = confirmed(item, DarkTrackingState.PUBLISHED);
+        worker.setRunningContext(new DarkManualRunningContext(mockNetwork(), "admin",
+                DarkManualRunningContext.Action.STAGE, List.of("manual")));
+        worker.setIncremental(true);
+        when(darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn("12345", List.of("manual"))).thenReturn(List.of(row));
+        when(metadataStore.getMetadata(any(), any())).thenReturn("<metadata/>");
+        when(urlExtractionService.read(any())).thenReturn(new UrlExtractionService.Selection("https://example.org", UrlExtractionService.Source.OTHER));
+        when(level1MetadataService.readTransformedMetadata(any())).thenReturn(Map.of("title", "Test"));
+        var remote = new ARKResponse();
+        remote.setState(DarkRemoteState.DRAFT);
+        when(darkMinterClient.getArk(row.getArk())).thenReturn(remote);
+        when(darkTrackingRepository.findById(row.getId())).thenReturn(Optional.of(row));
+        worker.prePage();
+        worker.preparePageItems(List.of(item));
+        worker.processItem(item);
+        worker.postPage();
+        verify(darkMinterClient).getArk(row.getArk());
+        verify(darkMinterClient, never()).stageArk(any(), any(), any());
     }
 
     @Test
@@ -216,6 +356,9 @@ class DarkStageWorkerTest {
         trackingRecord.setOaiId("oai:test:2");
         trackingRecord.setArkNaan("12345");
         trackingRecord.setArk("ark:12345/existing");
+        worker.setIncremental(false);
+        trackingRecord.setSourceNetworkId(42L);
+        trackingRecord.setLastStagedAt(LocalDateTime.now());
         trackingRecord.setSourceMetadataHash("hash-2");
         trackingRecord.setStagePayloadHash(hashFor(minimalMetadata, "https://example.org/resource/2"));
         trackingRecord.setTargetUrl("https://example.org/resource/2");
@@ -315,6 +458,9 @@ class DarkStageWorkerTest {
         trackingRecord.setOaiId("oai:test:5");
         trackingRecord.setArkNaan("12345");
         trackingRecord.setArk("ark:12345/update");
+        worker.setIncremental(true);
+        trackingRecord.setSourceNetworkId(42L);
+        trackingRecord.setLastStagedAt(LocalDateTime.now());
         trackingRecord.setSourceMetadataHash("hash-5-old");
         trackingRecord.setStagePayloadHash("confirmed-A");
         trackingRecord.setTargetUrl("https://example.org/resource/5/old");
@@ -570,6 +716,7 @@ class DarkStageWorkerTest {
     private Network mockNetwork() {
         Network network = new Network();
         network.setAcronym("TEST");
+        ReflectionTestUtils.setField(network, "id", 42L);
         return network;
     }
 }
