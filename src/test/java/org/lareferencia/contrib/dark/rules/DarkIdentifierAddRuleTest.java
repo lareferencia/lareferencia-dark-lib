@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -47,6 +48,57 @@ class DarkIdentifierAddRuleTest {
 
     @InjectMocks
     private DarkIdentifierAddRule rule;
+
+    @Test
+    void cachesPublishedAndMissingArksOnlyForTheCurrentBatch() throws Exception {
+        var snapshot = snapshotMetadata();
+        var ids = List.of("published", "draft", "missing");
+        var published = new DarkTrackingRecord();
+        published.setOaiId("published");
+        published.setArk("ark:12345/abc");
+        published.setState(DarkTrackingState.PUBLISHED);
+        var draft = new DarkTrackingRecord();
+        draft.setOaiId("draft");
+        draft.setArk("ark:12345/def");
+        draft.setState(DarkTrackingState.DRAFT);
+        when(darkNetworkSettingsResolver.resolveArkNaan(anyMap(), eq("TEST(id:1)"))).thenReturn("12345");
+        when(darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn("12345", ids)).thenReturn(List.of(published, draft));
+        rule.prepareBatch(snapshot, ids);
+        when(record.getIdentifier()).thenReturn("published");
+        var metadata = new OAIRecordMetadata("published");
+        assertTrue(rule.transform(snapshot, record, metadata));
+        assertFalse(rule.transform(snapshot, record, metadata));
+        assertEquals(List.of("ark:12345/abc"), metadata.getFieldOcurrences("dc.identifier.dark"));
+        for (String id : List.of("draft", "missing")) {
+            when(record.getIdentifier()).thenReturn(id);
+            assertFalse(rule.transform(snapshot, record, new OAIRecordMetadata(id)));
+        }
+        verify(darkTrackingRepository).findByIdArkNaanAndIdOaiIdIn("12345", ids);
+        verifyNoMoreInteractions(darkTrackingRepository);
+
+        when(record.getIdentifier()).thenReturn("published");
+        rule.prepareBatch(snapshot, List.of("published"));
+        assertFalse(rule.transform(snapshot, record, new OAIRecordMetadata("published")));
+        verify(darkTrackingRepository).findByIdArkNaanAndIdOaiIdIn("12345", List.of("published"));
+        rule.clearBatch();
+        when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "published")))
+                .thenReturn(Optional.of(published));
+        assertTrue(rule.transform(snapshot, record, new OAIRecordMetadata("published")));
+    }
+
+    @Test
+    void looksUpIdentifierRewrittenByAnEarlierRule() throws Exception {
+        var snapshot = snapshotMetadata();
+        var published = new DarkTrackingRecord();
+        published.setArk("ark:12345/abc");
+        published.setState(DarkTrackingState.PUBLISHED);
+        when(darkNetworkSettingsResolver.resolveArkNaan(anyMap(), eq("TEST(id:1)"))).thenReturn("12345");
+        rule.prepareBatch(snapshot, List.of("old"));
+        when(record.getIdentifier()).thenReturn("new");
+        when(darkTrackingRepository.findById(DarkTrackingRecordId.of("12345", "new")))
+                .thenReturn(Optional.of(published));
+        assertTrue(rule.transform(snapshot, record, new OAIRecordMetadata("new")));
+    }
 
     @Test
     @DisplayName("Inject ARK only when record is published")

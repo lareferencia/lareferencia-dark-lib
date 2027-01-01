@@ -1,5 +1,8 @@
 package org.lareferencia.contrib.dark.rules;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -12,6 +15,7 @@ import org.lareferencia.core.domain.IOAIRecord;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.metadata.SnapshotMetadata;
 import org.lareferencia.core.worker.validation.AbstractTransformerRule;
+import org.lareferencia.core.worker.validation.BatchLookupRule;
 import org.lareferencia.core.worker.validation.SchemaProperty;
 import org.lareferencia.core.worker.validation.ValidatorRuleMeta;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,7 +40,7 @@ import org.springframework.stereotype.Component;
         },
         name = "Agregar identificador ARK publicado",
         help = "Añade el ARK publicado al campo XOAI de destino.")
-public class DarkIdentifierAddRule extends AbstractTransformerRule {
+public class DarkIdentifierAddRule extends AbstractTransformerRule implements BatchLookupRule {
 
     public static final String DC_IDENTIFIER_DARK = "dc.identifier.dark";
 
@@ -58,29 +62,58 @@ public class DarkIdentifierAddRule extends AbstractTransformerRule {
         }
     }
 
-    @Override
-    public boolean transform(SnapshotMetadata snapshotMetadata, IOAIRecord record, OAIRecordMetadata metadata) {
-        if (snapshotMetadata == null || snapshotMetadata.getNetwork() == null) {
-            return false;
-        }
+    private transient SnapshotMetadata batchSnapshot;
+    private transient Map<String, String> published;
 
-        String arkNaan;
+    private String resolveNaan(SnapshotMetadata snapshot) {
+        if (snapshot == null || snapshot.getNetwork() == null) return null;
+        var network = snapshot.getNetwork();
         try {
-            arkNaan = darkNetworkSettingsResolver.resolveArkNaan(
-                    snapshotMetadata.getNetwork().getAttributes(),
-                    snapshotMetadata.getNetwork().getAcronym() + "(id:" + snapshotMetadata.getNetwork().getId() + ")");
+            return darkNetworkSettingsResolver.resolveArkNaan(network.getAttributes(),
+                    network.getAcronym() + "(id:" + network.getId() + ")");
         } catch (IllegalStateException e) {
-            return false;
+            return null;
         }
+    }
 
-        DarkTrackingRecord tracking = darkTrackingRepository.findById(
-                DarkTrackingRecordId.of(arkNaan, record.getIdentifier())).orElse(null);
-        if (tracking == null || tracking.getState() != DarkTrackingState.PUBLISHED || !tracking.hasArk()
-                || metadata.containsFieldValue(targetFieldName, tracking.getArk())) {
-            return false;
+    private String publishedArk(DarkTrackingRecord row) {
+        return row.getState() == DarkTrackingState.PUBLISHED && row.hasArk() ? row.getArk() : null;
+    }
+
+    @Override
+    public void prepareBatch(SnapshotMetadata snapshot, List<String> identifiers) {
+        batchSnapshot = snapshot;
+        published = new HashMap<>();
+        // Cache misses too. An earlier rule may rewrite an identifier outside this batch.
+        for (String id : identifiers) published.put(id, null);
+        String naan = resolveNaan(snapshot);
+        if (naan == null || identifiers.isEmpty()) return;
+        for (var row : darkTrackingRepository.findByIdArkNaanAndIdOaiIdIn(naan, identifiers)) {
+            String ark = publishedArk(row);
+            if (ark != null) published.put(row.getOaiId(), ark);
         }
+    }
 
-        metadata.addFieldOcurrence(targetFieldName, tracking.getArk());
+    @Override
+    public void clearBatch() {
+        batchSnapshot = null;
+        published = null;
+    }
+
+    @Override
+    public boolean transform(SnapshotMetadata snapshot, IOAIRecord record, OAIRecordMetadata metadata) {
+        String ark;
+        if (published != null && snapshot == batchSnapshot && published.containsKey(record.getIdentifier())) {
+            ark = published.get(record.getIdentifier());
+        } else {
+            // Standalone previews and single-record transforms have no prepared batch.
+            String naan = resolveNaan(snapshot);
+            if (naan == null) return false;
+            ark = darkTrackingRepository.findById(DarkTrackingRecordId.of(naan, record.getIdentifier()))
+                    .map(this::publishedArk).orElse(null);
+        }
+        if (ark == null || metadata.containsFieldValue(targetFieldName, ark)) return false;
+        metadata.addFieldOcurrence(targetFieldName, ark);
         return true;
     }
 }

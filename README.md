@@ -24,7 +24,9 @@ Cuando no hay un perfil seleccionado, dARK ejecuta la plantilla incluida para el
 
 En **Identificadores dARK → Configuración → Plantillas incluidas** puedes descargar el JSON o elegir **Abrir en Transformadores**. El editor abre una copia en otra pestaña. **Guardar** crea el perfil con todas sus reglas y **Cancelar** descarta el borrador. Asígnala por formato o como excepción de una red. La excepción tiene prioridad sobre el perfil del formato, la selección general de **Configuración avanzada** y la plantilla incluida, en ese orden. Elegir la configuración del formato elimina la excepción. La evaluación permite probar otro perfil sin guardar cambios.
 
-Debajo de **Formato de salida de L2**, la sección **Agregar el ARK publicado a los registros** ofrece la plantilla **dARK Enrichment**. Guarda una copia en Transformadores y asígnala como transformador principal o secundario en cada fuente que quieras enriquecer. Durante la transformación, la regla consulta el seguimiento local por NAAN e identificador OAI y añade el ARK publicado a `dc.identifier.dark` por defecto, sin duplicarlo. Si se publica después, ejecuta una validación y transformación completa para incluir los registros cuyo XML no cambió.
+Debajo de **Formato de salida de L2**, la sección **Agregar el ARK publicado a los registros** ofrece la plantilla **dARK Enrichment**. Guarda una copia en Transformadores y asígnala como transformador principal o secundario en cada fuente que quieras enriquecer. La regla añade el ARK publicado a `dc.identifier.dark` por defecto, sin duplicarlo. Si se publica después, ejecuta una validación y transformación completa para incluir los registros cuyo XML no cambió.
+
+Durante la validación, la regla consulta el seguimiento local una vez por página con el NAAN de la fuente y los identificadores OAI de la página. La vista previa mantiene la consulta individual. También se consulta individualmente un identificador que una regla anterior haya cambiado por otro que no figuraba en la página.
 
 ### Salida de L2
 
